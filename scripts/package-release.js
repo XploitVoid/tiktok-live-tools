@@ -782,6 +782,13 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
     fs.copyFileSync(installYtdlpSrc, path.join(scriptsDstDir, 'install-ytdlp.js'));
   }
 
+  const ytdlpPluginsReadmeSrc = path.join(ROOT_DIR, 'yt-dlp-plugins', 'README.md');
+  if (fs.existsSync(ytdlpPluginsReadmeSrc)) {
+    const pluginsDstDir = path.join(stagingApp, 'yt-dlp-plugins');
+    fs.mkdirSync(pluginsDstDir, { recursive: true });
+    fs.copyFileSync(ytdlpPluginsReadmeSrc, path.join(pluginsDstDir, 'README.md'));
+  }
+
   const dirsToCopy = ['lib', 'routes', path.join('client', 'dist')];
   for (const rel of dirsToCopy) {
     const src = path.join(ROOT_DIR, rel);

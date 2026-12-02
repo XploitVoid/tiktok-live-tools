@@ -1,12 +1,12 @@
 {
   "name": "tiktok-live-recorder",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "commonjs",
   "engines": {
     "node": ">=20.0.0"
   },
-  "description": "Multi-platform local live stream recorder, chat archiver, and highlight studio for TikTok LIVE, Twitch, YouTube Live, Kick, and SOOP.",
+  "description": "Multi-platform local live stream recorder, chat archiver, and highlight studio across 22+ platforms (TikTok LIVE, Twitch, YouTube Live, Kick, SOOP, CHZZK, BiliBili, TwitCasting, Rumble, 17LIVE, yt-dlp/Streamlink & more).",
   "license": "MIT",
   "keywords": [
     "live-stream-recorder",
@@ -15,6 +15,9 @@
     "youtube-live",
     "kick",
     "soop",
+    "chzzk",
+    "bilibili",
+    "yt-dlp",
     "ffmpeg",
     "hls"
   ],
