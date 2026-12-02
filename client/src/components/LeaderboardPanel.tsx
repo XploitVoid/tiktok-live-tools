@@ -86,7 +86,7 @@ export function LeaderboardPanel({ recording, hasEvents }: Props) {
   if (!hasEvents) {
     return (
       <Card>
-        <CardContent className="pt-5">
+        <CardContent>
           <div className="flex items-center gap-2 mb-2">
             <Trophy className="w-4 h-4 text-amber-400" />
             <h2 className="font-semibold">{t('lbTitle')}</h2>
@@ -102,7 +102,7 @@ export function LeaderboardPanel({ recording, hasEvents }: Props) {
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
+      <CardContent className="space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Trophy className="w-4 h-4 text-amber-400" />
@@ -132,14 +132,14 @@ export function LeaderboardPanel({ recording, hasEvents }: Props) {
         {/* Top gifts breakdown */}
         {data && data.giftSummary.length > 0 && (
           <div className="space-y-1">
-            <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
+            <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-semibold">
               {t('lbTopGifts')}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {data.giftSummary.map((g) => (
                 <span
                   key={g.name}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] bg-amber-500/10 text-amber-200 border border-amber-500/20"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/10 text-amber-200 border border-amber-500/20"
                   title={`${g.diamonds.toLocaleString()} diamonds`}
                 >
                   {g.name} ×{g.count}
@@ -198,7 +198,7 @@ function Stat({ icon, label, value, color }: { icon: ReactNode; label: string; v
         {icon}
         <span className={`font-mono font-semibold tabular-nums ${color}`}>{value}</span>
       </div>
-      <div className="text-[10px] text-muted-foreground mt-0.5">{label}</div>
+      <div className="text-[11px] text-muted-foreground mt-0.5">{label}</div>
     </div>
   )
 }
@@ -238,7 +238,7 @@ function UserRow({
       <Avatar url={user.avatar || undefined} name={user.nickname} size={28} />
       <div className="flex-1 min-w-0">
         <div className="text-xs font-semibold truncate text-foreground/90">{user.nickname}</div>
-        <div className="text-[10px] text-muted-foreground flex flex-wrap gap-x-2.5 gap-y-0 items-center tabular-nums">
+        <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-2.5 gap-y-0 items-center tabular-nums">
           {user.diamonds > 0 && <span className="inline-flex items-center gap-0.5"><Gem className="w-2.5 h-2.5 text-primary" /> {user.diamonds.toLocaleString()}</span>}
           {user.chats > 0 && <span className="inline-flex items-center gap-0.5"><MessageSquare className="w-2.5 h-2.5 text-sky-400" /> {user.chats}</span>}
           {user.gifts > 0 && <span className="inline-flex items-center gap-0.5"><Gift className="w-2.5 h-2.5 text-amber-400" /> {user.gifts}</span>}
@@ -255,7 +255,7 @@ function UserRow({
         <div className={`text-sm font-semibold font-mono ${primaryColor}`}>
           {primary.toLocaleString()}
         </div>
-        <div className="text-[10px] text-muted-foreground uppercase">{t(primaryLabel)}</div>
+        <div className="text-[11px] text-muted-foreground uppercase">{t(primaryLabel)}</div>
       </div>
     </div>
   )

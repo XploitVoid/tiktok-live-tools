@@ -1,7 +1,9 @@
 // routes/accounts.js — API routes for multi-account management.
 const { Router } = require('express');
 const accounts = require('../lib/accounts');
+const settings = require('../lib/settings');
 const stealth = require('../lib/stealth');
+const proxyConfig = require('../lib/proxy-config');
 const chat = require('../lib/chat');
 const { invalidateAllProviderCaches } = require('../lib/providers');
 const { invalidateLiveStreamsCache } = require('./watch');
@@ -45,8 +47,13 @@ router.get('/api/accounts', (_req, res) => {
       hasSessionByPlatform,
     },
     stealth: stealth.getStealthMode(),
+    stealthLevel: stealth.getStealthLevel(),
+    stealthRequireProxy: stealth.getStealthRequireProxy(),
+    stealthStatus: stealth.getStealthStatus(),
     stealthPlatforms: stealth.getStealthPlatforms(),
     effectiveAnonByPlatform: buildEffectiveAnonByPlatform(hasSessionByPlatform),
+    hasProxy: Boolean(proxyConfig.getActiveProxyUrl()),
+    proxyCount: proxyConfig.getProxyList().length,
   });
 });
 
@@ -55,8 +62,8 @@ router.post('/api/accounts', (req, res) => {
   const { label, sessionId, ttTargetIdc, platform } = req.body || {};
   const rawPlat = platform === undefined || platform === null || platform === ''
     ? 'tiktok'
-    : String(platform).trim().toLowerCase();
-  if (!accounts.ACCOUNT_PLATFORMS.has(rawPlat)) {
+    : accounts.resolveAccountPlatform(platform);
+  if (!rawPlat) {
     return res.status(400).json({ error: 'unsupported account platform' });
   }
   if (rawPlat === 'tiktok') {
@@ -133,11 +140,8 @@ router.post('/api/accounts/switch', (req, res) => {
     }
     let normPlatform = null;
     if (platform !== undefined && platform !== null && platform !== '') {
-      if (typeof platform !== 'string') {
-        return res.status(400).json({ error: 'unsupported account platform' });
-      }
-      normPlatform = platform.trim().toLowerCase();
-      if (!accounts.ACCOUNT_PLATFORMS.has(normPlatform)) {
+      normPlatform = accounts.resolveAccountPlatform(platform);
+      if (!normPlatform) {
         return res.status(400).json({ error: 'unsupported account platform' });
       }
     }
@@ -150,33 +154,53 @@ router.post('/api/accounts/switch', (req, res) => {
   }
 });
 
-// Toggle stealth (anonymous) mode — global, single platform, or bulk platform map
+// Toggle stealth (anonymous) mode — global, single platform, bulk platform map, level, or proxy kill-switch
 router.post('/api/accounts/stealth', (req, res) => {
-  const { enabled, platform, stealthPlatforms } = req.body || {};
+  const { enabled, platform, stealthPlatforms, stealthLevel, stealthRequireProxy } = req.body || {};
   let targetPlatform = null;
+  let normLevel = null;
+  let normPlat = null;
+
+  if (stealthLevel !== undefined) {
+    normLevel = settings.normalizeStealthLevel(stealthLevel, null);
+    if (!normLevel) {
+      return res.status(400).json({ error: 'invalid stealthLevel (allowed: standard, strict, paranoid)' });
+    }
+  }
 
   if (platform !== undefined && platform !== null && platform !== '') {
-    if (typeof platform !== 'string') {
+    normPlat = accounts.resolveAccountPlatform(platform);
+    if (!normPlat) {
       return res.status(400).json({ error: 'unsupported account platform' });
     }
-    const normPlat = platform.trim().toLowerCase();
-    if (!accounts.ACCOUNT_PLATFORMS.has(normPlat)) {
-      return res.status(400).json({ error: 'unsupported account platform' });
-    }
-    stealth.setPlatformStealth(normPlat, !!enabled, { persist: true });
-    targetPlatform = normPlat;
-    console.log(`[accounts] stealth mode [${normPlat}] ${enabled ? 'ON' : 'OFF'}`);
   } else if (stealthPlatforms !== undefined) {
     if (!stealthPlatforms || typeof stealthPlatforms !== 'object' || Array.isArray(stealthPlatforms)) {
       return res.status(400).json({ error: 'invalid stealthPlatforms map' });
     }
+  }
+
+  if (normLevel) {
+    stealth.setStealthLevel(normLevel, { persist: true });
+    console.log(`[accounts] stealth level set to ${normLevel}`);
+  }
+
+  if (typeof stealthRequireProxy === 'boolean') {
+    stealth.setStealthRequireProxy(stealthRequireProxy, { persist: true });
+    console.log(`[accounts] stealth proxy kill-switch ${stealthRequireProxy ? 'ON' : 'OFF'}`);
+  }
+
+  if (normPlat) {
+    stealth.setPlatformStealth(normPlat, !!enabled, { persist: true });
+    targetPlatform = normPlat;
+    console.log(`[accounts] stealth mode [${normPlat}] ${enabled ? 'ON' : 'OFF'}`);
+  } else if (stealthPlatforms !== undefined) {
     if (typeof enabled === 'boolean') {
       stealth.setStealthMode(enabled, { persist: true });
     }
     stealth.setStealthPlatforms(stealthPlatforms, { persist: true });
     console.log(`[accounts] updated per-platform stealth map (global=${stealth.getStealthMode() ? 'ON' : 'OFF'})`);
-  } else {
-    stealth.setStealthMode(!!enabled, { persist: true });
+  } else if (typeof enabled === 'boolean') {
+    stealth.setStealthMode(enabled, { persist: true });
     console.log(`[accounts] stealth mode ${enabled ? 'ON' : 'OFF'}`);
   }
 
@@ -186,8 +210,25 @@ router.post('/api/accounts/stealth', (req, res) => {
   res.json({
     ok: true,
     stealth: stealth.getStealthMode(),
+    stealthLevel: stealth.getStealthLevel(),
+    stealthRequireProxy: stealth.getStealthRequireProxy(),
+    stealthStatus: stealth.getStealthStatus(),
     stealthPlatforms: stealth.getStealthPlatforms(),
     effectiveAnonByPlatform: buildEffectiveAnonByPlatform(),
+  });
+});
+
+// Immediately rotate stealth fingerprint profile (and failover proxy if multiple are configured)
+router.post('/api/accounts/stealth/rotate', (req, res) => {
+  const rotateProxyFlag = req.body?.rotateProxy !== false;
+  const rotated = stealth.rotateStealthIdentity({ rotateFailoverProxy: rotateProxyFlag });
+  invalidateAllProviderCaches();
+  invalidateLiveStreamsCache();
+  try { chat.enforceStealth(); } catch {}
+  console.log(`[accounts] rotated stealth identity -> ${rotated.activeProfile.id} (rotations=${rotated.rotationCount})`);
+  res.json({
+    ok: true,
+    ...rotated,
   });
 });
 

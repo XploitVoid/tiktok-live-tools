@@ -6,7 +6,6 @@ import { StreamPlayer, BlockedStreams } from '@/components/StreamPlayer'
 import { Watchlist } from '@/components/Watchlist'
 import { ActiveJobs } from '@/components/ActiveJobs'
 import { SavedRecordings } from '@/components/SavedRecordings'
-import { SettingsPanel } from '@/components/SettingsPanel'
 import { useI18n } from '@/lib/i18n'
 import { normalizePlatform } from '@/lib/utils'
 import type { CheckResult, Platform } from '@/lib/types'
@@ -19,9 +18,23 @@ export function HomePage() {
   const initialUsername = searchParams.get('u') || undefined
   const rawPlatform = searchParams.get('platform')
   const initialPlatform = normalizePlatform(rawPlatform)
+  const prefill = searchParams.get('prefill') || undefined
+
+  const handlePrefillConsumed = useCallback(() => {
+    setSearchParams(
+      (prev) => {
+        if (!prev.has('prefill')) return prev
+        const next = new URLSearchParams(prev)
+        next.delete('prefill')
+        return next
+      },
+      { replace: true },
+    )
+  }, [setSearchParams])
 
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<CheckResult | null>(null)
+  const [checkOptions, setCheckOptions] = useState<{ videoPassword?: string; extractorArgs?: string }>({})
   const jobsRef = useRef<{ refresh: () => void }>(null)
   const filesRef = useRef<{ refresh: () => void }>(null)
   const mountedRef = useRef(true)
@@ -58,10 +71,11 @@ export function HomePage() {
   }, [])
 
   const handleResult = useCallback(
-    (data: CheckResult) => {
+    (data: CheckResult, opts?: { videoPassword?: string; extractorArgs?: string }) => {
       if (!mountedRef.current || pathnameRef.current !== '/') return
       setLoading(false)
       setResult(data)
+      setCheckOptions(opts || {})
       if (data.username) {
         const plat: Platform = data.platform || 'tiktok'
         const nextPlatParam = plat !== 'tiktok' ? plat : null
@@ -98,9 +112,12 @@ export function HomePage() {
 
   return (
     <div className="space-y-5">
+      <h1 className="sr-only">{t('navRecorder')}</h1>
       <SearchSection
         initialUsername={initialUsername}
         initialPlatform={initialPlatform}
+        prefill={prefill}
+        onPrefillConsumed={handlePrefillConsumed}
         onLoading={handleLoading}
         onResult={handleResult}
         onError={handleError}
@@ -116,6 +133,7 @@ export function HomePage() {
         <StreamPlayer
           key={`player-${result.platform || 'tiktok'}-${result.username}`}
           data={result}
+          checkOptions={checkOptions}
           onRecordStarted={handleRecordStarted}
         />
       )}
@@ -127,11 +145,6 @@ export function HomePage() {
       <Watchlist onJobsChanged={handleJobsChanged} />
       <ActiveJobs ref={jobsRef} />
       <SavedRecordings ref={filesRef} />
-      <SettingsPanel onCleanup={() => filesRef.current?.refresh()} />
-
-      <footer className="text-center text-xs text-muted-foreground pt-3 pb-6 border-t border-border/50">
-        {t('footerText')}
-      </footer>
     </div>
   )
 }

@@ -22,7 +22,7 @@ settings.json.tmp
 recorder.db
 recorder.db-wal
 recorder.db-shm
-recordings/
+/recordings/
 
 # ── Build output ──
 .cache/
@@ -47,6 +47,14 @@ skills-lock.json
 # ── Logs & temp ──
 *.log
 *.tmp
+
+# ── Local helper binaries & yt-dlp plugins ──
+bin/yt-dlp
+bin/yt-dlp.exe
+bin/streamlink
+bin/streamlink.exe
+yt-dlp-plugins/*
+!yt-dlp-plugins/README.md
 
 # ── OS ──
 desktop.ini

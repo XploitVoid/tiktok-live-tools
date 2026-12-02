@@ -1,4 +1,18 @@
-export type Platform = 'tiktok' | 'twitch' | 'youtube' | 'kick' | 'soop'
+export type Platform =
+  | 'tiktok'
+  | 'twitch'
+  | 'youtube'
+  | 'kick'
+  | 'soop'
+  | 'chzzk'
+  | 'bilibili'
+  | 'twitcast'
+  | 'rumble'
+  | '17live'
+  | 'younow'
+  | 'mixch'
+  | 'rutube'
+  | 'ytdlp'
 
 export interface Owner {
   nickname?: string
@@ -11,6 +25,7 @@ export interface Owner {
 export interface StreamData {
   hls?: string
   hlsByQuality?: Record<string, string>
+  audioByQuality?: Record<string, string>
   flv?: Record<string, string>
   cmaf?: Record<string, string>
   hevc?: {
@@ -25,7 +40,12 @@ export interface StreamData {
 export interface CheckResult {
   platform?: Platform
   username: string
+  roomId?: string | null
   live: boolean
+  isVod?: boolean
+  durationSec?: number | null
+  hasLiveChatReplay?: boolean
+  subtitleLangs?: string[]
   streamsAvailable?: boolean
   authenticated?: boolean
   stealth?: boolean
@@ -132,24 +152,65 @@ export interface WatchEvent {
   error?: string
 }
 
+export interface ChatTopGifter {
+  user: { uniqueId?: string; nickname?: string; userId?: string; profilePictureUrl?: string }
+  score: number
+  rank: number
+}
+
+export interface TikTokGiftItem {
+  id: string
+  name: string
+  diamondCount: number
+  type: number
+  describe?: string
+  imageUrl?: string | null
+}
+
+export interface EulerRateLimitsResponse {
+  ok: boolean
+  configured: boolean
+  basePath?: string | null
+  limits: Record<string, unknown> | null
+}
+
 export interface ChatEvent {
   id: number
   ts: number
   type: string
   comment?: string
-  user?: { nickname?: string; uniqueId?: string; profilePictureUrl?: string }
+  msgId?: string
+  user?: { nickname?: string; uniqueId?: string; userId?: string; profilePictureUrl?: string }
+  roles?: {
+    anchor?: boolean
+    moderator?: boolean
+    subscriber?: boolean
+    follower?: boolean
+    giftGiver?: boolean
+  }
+  atUser?: { uniqueId?: string; nickname?: string; userId?: string; profilePictureUrl?: string }
+  giftId?: string
   giftName?: string
+  giftImageUrl?: string
+  toUser?: { uniqueId?: string; nickname?: string; userId?: string; profilePictureUrl?: string }
   repeatCount?: number
   diamondCount?: number
   likeCount?: number
   label?: string
   roomId?: string
   error?: string
+  topGifters?: ChatTopGifter[]
+  totalUser?: number
+  suspended?: boolean
   // PK / link-mic battle (from linkMicBattle / linkMicArmies)
   battleId?: string
   battleUsers?: { uniqueId?: string; nickname?: string; profilePictureUrl?: string; userId?: string }[]
   teams?: { teamId: string; score: number; hostRank: number }[]
   totalDiamondCount?: number
+  taskType?: number | string | null
+  result?: number | string | null
+  reason?: number | string | null
+  msgType?: number | string | null
   // Envelope / treasure box
   treasureBoxData?: unknown
   envelopeInfo?: unknown
@@ -166,10 +227,33 @@ export interface ChatEvent {
   action?: string
   pinnedText?: string | null
   pinnedUser?: { uniqueId?: string; nickname?: string; profilePictureUrl?: string } | null
+  operator?: { uniqueId?: string; nickname?: string; profilePictureUrl?: string } | null
+  method?: string | null
   pinId?: string | null
   displayDuration?: number | null
-  // Rank update
+  // Rank update / rank text
   updates?: { rankType: string | null; ownerRank: string | null; showAnimation: boolean }[]
+  before?: string
+  after?: string
+  // Goal update
+  description?: string
+  contributor?: string
+  progress?: number
+  target?: number
+  contributeCount?: number
+  contributeScore?: number
+  // Moderation / delete / control / notices / cohost
+  msgIds?: string[]
+  userIds?: string[]
+  status?: 'paused' | 'resumed'
+  tips?: string
+  actionType?: number | string | null
+  scene?: string | null
+  source?: string
+  kind?: string
+  guestCount?: number
+  totalFanTickets?: number
+  closeRoom?: boolean
   // New Schema v3 events
   joined?: boolean
   pollId?: string | null
@@ -181,6 +265,9 @@ export interface ChatEvent {
 }
 
 export interface AppSettings {
+  recordingsDir?: string
+  effectiveRecordingsDir?: string
+  defaultRecordingsDir?: string
   minFreeGb: number
   maxRecordingsGb: number
   retentionDays: number
@@ -200,6 +287,37 @@ export interface AppSettings {
   hasTelegramToken?: boolean
   telegramBotPreview: string
   telegramChatId: string
+  ytdlpJsRuntime?: boolean
+  ytdlpImpersonate?: string
+  ytdlpChannel?: 'stable' | 'nightly'
+  ytdlpCookiesFromBrowser?: string
+  ytdlpExtractorArgs?: string
+  ytdlpLiveFromStart?: boolean
+  ytdlpAllowVod?: boolean
+  ytdlpDownloadSubtitles?: boolean
+  tiktokProcessInitialData?: boolean
+  tiktokExtendedGiftInfo?: boolean
+  tiktokUseMobileWs?: boolean
+  notifyOnPkStart?: boolean
+  notifyOnStreamSuspended?: boolean
+  notifyBigGiftDiamonds?: number
+}
+
+export interface YtDlpStatus {
+  installed: boolean
+  path: string | null
+  isProjectLocal: boolean
+  version: string | null
+  channel: 'stable' | 'nightly'
+  jsRuntime: boolean
+  impersonate: string
+  cookiesFromBrowser: string
+  extractorArgs: string
+  liveFromStart: boolean
+  allowVod: boolean
+  downloadSubtitles: boolean
+  pluginsDir: string
+  pluginCount: number
 }
 
 export interface SearchIndexStatus {
@@ -223,6 +341,29 @@ export interface DiskStatus {
   minFreeBytes: number
   maxRecordingsBytes: number | null
   lowSpace: boolean
+  recordingsDir?: string
+  defaultRecordingsDir?: string
+  isCustomDir?: boolean
+  pathAccessible?: boolean
+}
+
+export interface StorageDrive {
+  path: string
+  label: string
+  freeBytes: number | null
+  totalBytes: number | null
+}
+
+export interface StorageBrowseResult {
+  platform: string
+  drives: StorageDrive[]
+  currentPath: string
+  parentPath: string | null
+  canSelectCurrent: boolean
+  selectBlockedReason: string | null
+  defaultRecordingsDir: string
+  activeRecordingsDir: string
+  directories: { name: string; path: string }[]
 }
 
 export interface SettingsResponse {
@@ -235,6 +376,8 @@ export interface ChatPollResult {
   state: string
   error?: string | null
   viewerCount?: number
+  topGifters?: ChatTopGifter[]
+  canSend?: boolean
   events?: ChatEvent[]
 }
 
@@ -244,6 +387,7 @@ export interface ReplayData {
   startMs?: number
   eventCount?: number
   eventsExists?: boolean
+  hasCaptions?: boolean
   sizeBytes?: number
   protected?: boolean
   displayTitle?: string | null

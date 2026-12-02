@@ -8,8 +8,8 @@ const path = require('path');
 const compression = require('compression');
 const { resolveFfmpeg } = require('./lib/ffmpeg');
 const { getEncoder, ENCODER_LABELS, shutdownTranscodes } = require('./lib/transcode');
-const { RECORDINGS_DIR, shutdownAll, activeFilePaths } = require('./lib/recorder');
-const { shutdownMediaProcs, recoverOrphanedTsFiles } = require('./lib/storage');
+const { shutdownAll, activeFilePaths } = require('./lib/recorder');
+const { getRecordingsDir, shutdownMediaProcs, recoverOrphanedTsFiles } = require('./lib/storage');
 const { shutdownCutProcs } = require('./lib/highlights');
 const chat = require('./lib/chat');
 const watcher = require('./lib/watcher');
@@ -88,7 +88,7 @@ app.use((_req, res, next) => {
     "img-src 'self' https: data:; " +
     "media-src 'self' blob:; " +
     "worker-src 'self' blob:; " +
-    "connect-src 'self'; " +
+    "connect-src 'self' https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js.map https://cdn.jsdelivr.net/npm/flv.js@1.6.2/dist/flv.min.js.map; " +
     "object-src 'none'; " +
     "base-uri 'self'; " +
     "frame-ancestors 'self';"
@@ -130,8 +130,12 @@ const SENSITIVE_GET_PATHS = new Set([
   '/api/proxy',
   '/api/transcode',
   '/api/accounts',
+  '/api/chat/gifts',
   '/api/events/stream',
   '/api/settings',
+  '/api/settings/ytdlp',
+  '/api/settings/tiktok/rate-limits',
+  '/api/storage/browse',
   '/api/search/chat',
   '/api/search/status',
 ]);
@@ -273,14 +277,25 @@ app.use(express.static(clientDist, {
     }
   },
 }));
-app.use('/files', express.static(RECORDINGS_DIR, {
-  dotfiles: 'deny',
-  maxAge: '1h',
-}));
+let cachedFilesStatic = { dir: null, handler: null };
+app.use('/files', (req, res, next) => {
+  const dir = getRecordingsDir();
+  if (!cachedFilesStatic.handler || cachedFilesStatic.dir !== dir) {
+    cachedFilesStatic = {
+      dir,
+      handler: express.static(dir, {
+        dotfiles: 'deny',
+        maxAge: '1h',
+      }),
+    };
+  }
+  return cachedFilesStatic.handler(req, res, next);
+});
 
 // ── API routes ──
 app.use(require('./routes/check'));
 app.use(require('./routes/proxy'));
+app.use(require('./routes/transcode'));
 app.use(require('./routes/record'));
 app.use(require('./routes/chat'));
 app.use(require('./routes/watch'));
@@ -292,6 +307,17 @@ app.use(require('./routes/events'));
 // ── 404 for unknown API paths (don't fall through to SPA index.html) ──
 app.use('/api', (_req, res) => {
   res.status(404).json({ error: 'not found' });
+});
+
+// ── Favicon fallback (prevent 404 when browser requests /favicon.ico) ──
+app.get('/favicon.ico', (_req, res) => {
+  const faviconSvg = path.join(clientDist, 'favicon.svg');
+  if (fs.existsSync(faviconSvg)) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.type('image/svg+xml');
+    return res.sendFile(faviconSvg);
+  }
+  return res.status(204).end();
 });
 
 // ── SPA fallback (React Router) ──
@@ -357,7 +383,7 @@ httpServer = app.listen(PORT, HOST, () => {
   console.log(`  ffmpeg: ${resolveFfmpeg()}`);
   const encoder = getEncoder();
   console.log(`  transcode encoder: ${ENCODER_LABELS[encoder] || encoder}`);
-  console.log(`  recordings dir: ${RECORDINGS_DIR}\n`);
+  console.log(`  recordings dir: ${getRecordingsDir()}\n`);
   watcher.loadWatchlist();
   watcher.schedulePoller();
   // Probe once immediately so the UI gets quick initial status.

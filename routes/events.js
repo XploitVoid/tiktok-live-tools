@@ -33,19 +33,19 @@ router.get('/api/events/stream', (req, res) => {
   const cleanups = [];
   let heartbeat = null;
   let closed = false;
-  const cleanup = () => {
+  const cleanup = (endResponse = true) => {
     if (closed) return;
     closed = true;
     activeSseClients = Math.max(0, activeSseClients - 1);
     if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
     for (const fn of cleanups) { try { fn(); } catch {} }
     cleanups.length = 0;
-    if (!res.writableEnded && !res.destroyed) {
+    if (endResponse && !res.writableEnded && !res.destroyed) {
       try { res.end(); } catch {}
     }
   };
-  res.on('close', cleanup);
-  res.on('error', cleanup);
+  res.on('close', () => cleanup());
+  res.on('error', () => cleanup());
 
   try {
     const channelsRaw = String(req.query.channels || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -99,11 +99,14 @@ router.get('/api/events/stream', (req, res) => {
     // ── Single-room chat channel ──
     if (chatUser) {
       const s = chat.getSession(chatUser, chatPlatform);
+      const sInfo = s?.info ? s.info() : null;
       push('chat_snapshot', s
         ? {
             state: s.state,
             error: s.error,
             viewerCount: s.viewerCount,
+            topGifters: s.topGifters || [],
+            canSend: !!sInfo?.canSend,
             events: s.snapshot(sinceId),
             lastEventId: s.nextId - 1,
           }
@@ -111,11 +114,22 @@ router.get('/api/events/stream', (req, res) => {
 
       const onChatEvent = ({ platform: evPlat, username, event, session }) => {
         if ((evPlat || session?.platform || 'tiktok') !== chatPlatform || username !== chatUser) return;
-        push('chat_event', { event, state: session.state, viewerCount: session.viewerCount });
+        push('chat_event', {
+          event,
+          state: session.state,
+          viewerCount: session.viewerCount,
+          canSend: !!session.canSend,
+        });
       };
       const onChatState = ({ platform: evPlat, username, session }) => {
         if ((evPlat || session?.platform || 'tiktok') !== chatPlatform || username !== chatUser) return;
-        push('chat_state', { state: session.state, error: session.error, viewerCount: session.viewerCount });
+        push('chat_state', {
+          state: session.state,
+          error: session.error,
+          viewerCount: session.viewerCount,
+          topGifters: session.topGifters || [],
+          canSend: !!session.canSend,
+        });
       };
       chat.chatEvents.on('event', onChatEvent);
       chat.chatEvents.on('state', onChatState);
@@ -160,7 +174,7 @@ router.get('/api/events/stream', (req, res) => {
     }, 15_000);
     heartbeat.unref();
   } catch {
-    cleanup();
+    cleanup(res.headersSent);
     if (!res.headersSent) res.status(500).json({ error: 'sse init error' });
     else { try { res.end(); } catch {} }
   }

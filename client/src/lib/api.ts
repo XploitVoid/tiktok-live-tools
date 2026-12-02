@@ -7,6 +7,8 @@ import type {
   WatchEntry,
   WatchEvent,
   ChatPollResult,
+  TikTokGiftItem,
+  EulerRateLimitsResponse,
   ReplayData,
   HighlightsData,
   HighlightClip,
@@ -15,7 +17,9 @@ import type {
   WordFrequencyData,
   SettingsResponse,
   AppSettings,
+  YtDlpStatus,
   DiskStatus,
+  StorageBrowseResult,
   AccountHealth,
   SearchIndexStatus,
 } from './types'
@@ -67,15 +71,22 @@ export const getAuthStatus = () =>
 export const loginWithToken = (token: string) =>
   post<{ ok: boolean; authRequired: boolean }>('/api/auth/login', { token })
 
-export const logoutAuth = () =>
-  post<{ ok: boolean }>('/api/auth/logout')
-
 // ── Check / Stream ──
-export async function checkStream(username: string, platform?: Platform, signal?: AbortSignal): Promise<CheckResult> {
+export async function checkStream(
+  username: string,
+  platform?: Platform,
+  signal?: AbortSignal,
+  opts?: { videoPassword?: string; extractorArgs?: string },
+): Promise<CheckResult> {
   const params = new URLSearchParams({ u: username })
   if (platform) params.set('platform', platform)
+  if (opts?.extractorArgs?.trim()) params.set('extractorArgs', opts.extractorArgs.trim())
   const url = `/api/stream?${params.toString()}`
-  const r = await fetch(url, { signal })
+  const headers: Record<string, string> = {}
+  if (opts?.videoPassword?.trim()) {
+    headers['X-Video-Password'] = opts.videoPassword.trim()
+  }
+  const r = await fetch(url, { signal, ...(Object.keys(headers).length ? { headers } : {}) })
   if (r.status === 401) {
     window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
   }
@@ -97,7 +108,17 @@ export async function checkStream(username: string, platform?: Platform, signal?
 export const startRecord = (
   username: string,
   quality?: string,
-  opts?: { audioOnly?: boolean; audioBitrate?: string | null; recordChat?: boolean; platform?: Platform },
+  opts?: {
+    audioOnly?: boolean
+    audioBitrate?: string | null
+    recordChat?: boolean
+    platform?: Platform
+    liveFromStart?: boolean
+    downloadSubtitles?: boolean
+    downloadLiveChat?: boolean
+    videoPassword?: string
+    extractorArgs?: string
+  },
 ) =>
   post<{ file: string; reused?: boolean; platform?: Platform }>('/api/record/start', {
     username,
@@ -106,6 +127,11 @@ export const startRecord = (
     audioBitrate: opts?.audioBitrate,
     recordChat: opts?.recordChat,
     platform: opts?.platform,
+    liveFromStart: opts?.liveFromStart,
+    downloadSubtitles: opts?.downloadSubtitles,
+    downloadLiveChat: opts?.downloadLiveChat,
+    videoPassword: opts?.videoPassword,
+    extractorArgs: opts?.extractorArgs,
   })
 
 export const stopRecord = (id: number) =>
@@ -210,6 +236,14 @@ export const mergeRecordings = (files: string[], deleteSources = false) =>
 // ── Settings & Storage ──
 export const getSettings = () => json<SettingsResponse>('/api/settings')
 
+export const getYtDlpStatus = () => json<YtDlpStatus>('/api/settings/ytdlp')
+
+export const updateYtDlp = (channel?: 'stable' | 'nightly') =>
+  post<{ ok: boolean; version: string; channel: 'stable' | 'nightly'; status: YtDlpStatus }>(
+    '/api/settings/ytdlp/update',
+    channel ? { channel } : {},
+  )
+
 export const saveSettings = (
   patch: Partial<AppSettings> & { proxyUrl?: string; discordWebhookUrl?: string; telegramBotToken?: string },
 ) =>
@@ -220,6 +254,12 @@ export const testWebhookSettings = () =>
 
 export const runStorageCleanup = () =>
   post<{ ok: boolean; deleted: string[]; disk: DiskStatus }>('/api/storage/cleanup')
+
+export const browseStorage = (dirPath?: string) =>
+  json<StorageBrowseResult>(`/api/storage/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`)
+
+export const createStorageFolder = (parentPath: string, name: string) =>
+  post<{ ok: boolean; path: string; name: string }>('/api/storage/mkdir', { parentPath, name })
 
 export const deleteHighlightClip = (clipName: string) =>
   json<void>(`/api/highlights/clip/${encodeURIComponent(clipName)}`, { method: 'DELETE' })
@@ -267,10 +307,6 @@ export const getSearchIndexStatus = () => json<SearchIndexStatus>('/api/search/s
 
 export const reindexSearchIndex = () =>
   post<{ ok: boolean; synced: number; pruned: number } & SearchIndexStatus>('/api/search/reindex')
-
-// ── Tags ──
-export const getRecordingTags = (recording: string) =>
-  json<{ recording: string; tags: string[] }>(`/api/tags/${encodeURIComponent(recording)}`)
 
 // ── Watchlist ──
 export const getWatch = () => json<WatchData>('/api/watch')
@@ -362,6 +398,24 @@ export const getChatEvents = (username: string, sinceId: number, platform?: Plat
 export const getChatDashboard = <T>() =>
   json<T>('/api/chat/dashboard')
 
+export const sendChatMessage = (username: string, content: string, platform: Platform = 'tiktok') =>
+  post<{ ok: boolean }>('/api/chat/send', { username, content, platform })
+
+export const getTikTokGifts = (username: string, roomId?: string) => {
+  const params = new URLSearchParams({ username, platform: 'tiktok' })
+  if (roomId) params.set('roomId', roomId)
+  return json<{
+    ok: boolean
+    username: string
+    gifts: TikTokGiftItem[]
+    source?: 'catalog' | 'live' | 'unavailable'
+    requiresBusinessPlan?: boolean
+  }>(`/api/chat/gifts?${params.toString()}`)
+}
+
+export const getTikTokRateLimits = () =>
+  json<EulerRateLimitsResponse>('/api/settings/tiktok/rate-limits')
+
 // ── Accounts ──
 export interface AccountInfo {
   id: string
@@ -370,6 +424,25 @@ export interface AccountInfo {
   hasSession: boolean
   sessionPreview: string
   health?: AccountHealth | null
+}
+
+export type StealthLevel = 'standard' | 'strict' | 'paranoid'
+
+export interface StealthProfileSummary {
+  id: string
+  browser: string
+  os: string
+}
+
+export interface StealthStatus {
+  stealthMode: boolean
+  stealthLevel: StealthLevel
+  stealthRequireProxy: boolean
+  hasProxy: boolean
+  proxyCount: number
+  rotationCount: number
+  lastRotatedAt: number | null
+  activeProfile: StealthProfileSummary
 }
 
 export interface AccountsResponse {
@@ -382,15 +455,27 @@ export interface AccountsResponse {
     hasSessionByPlatform?: Record<Platform, boolean>
   }
   stealth: boolean
+  stealthLevel?: StealthLevel
+  stealthRequireProxy?: boolean
+  stealthStatus?: StealthStatus
   stealthPlatforms?: Record<Platform, boolean>
   effectiveAnonByPlatform?: Record<Platform, boolean>
+  hasProxy?: boolean
+  proxyCount?: number
 }
 
 export interface StealthResponse {
   ok: boolean
   stealth: boolean
+  stealthLevel?: StealthLevel
+  stealthRequireProxy?: boolean
+  stealthStatus?: StealthStatus
   stealthPlatforms?: Record<Platform, boolean>
   effectiveAnonByPlatform?: Record<Platform, boolean>
+}
+
+export interface StealthRotateResponse extends StealthStatus {
+  ok: boolean
 }
 
 export const getAccounts = () => json<AccountsResponse>('/api/accounts')
@@ -404,17 +489,29 @@ export const deleteAccount = (id: string) =>
 export const switchAccount = (id?: string, platform?: Platform) =>
   post<{ ok: boolean; hasSession: boolean; platform?: Platform }>('/api/accounts/switch', { id, platform })
 
+export interface ToggleStealthOptions {
+  enabled?: boolean
+  platform?: Platform
+  stealthPlatforms?: Partial<Record<Platform, boolean>>
+  stealthLevel?: StealthLevel
+  stealthRequireProxy?: boolean
+}
+
 export const toggleStealth = (
-  enabled: boolean,
+  enabledOrOpts: boolean | ToggleStealthOptions,
   platform?: Platform,
   stealthPlatforms?: Partial<Record<Platform, boolean>>,
-) =>
-  post<StealthResponse>(
-    '/api/accounts/stealth',
-    stealthPlatforms
-      ? { enabled, stealthPlatforms }
-      : { enabled, ...(platform ? { platform } : {}) },
-  )
+) => {
+  const body = typeof enabledOrOpts === 'object'
+    ? enabledOrOpts
+    : stealthPlatforms
+      ? { enabled: enabledOrOpts, stealthPlatforms }
+      : { enabled: enabledOrOpts, ...(platform ? { platform } : {}) }
+  return post<StealthResponse>('/api/accounts/stealth', body)
+}
+
+export const rotateStealthIdentity = (rotateProxy = true) =>
+  post<StealthRotateResponse>('/api/accounts/stealth/rotate', { rotateProxy })
 
 export const checkAccountHealth = (id: string) =>
   post<{ ok: boolean; id: string; health: AccountHealth }>(`/api/accounts/${encodeURIComponent(id)}/check`)

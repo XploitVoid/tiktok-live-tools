@@ -7,11 +7,10 @@
 
 const { Router } = require('express');
 const fs = require('fs');
-const path = require('path');
 const { resolveInsideDir, resolveRecordingPath, safeError } = require('../lib/utils');
 const db = require('../lib/db');
+const { getRecordingsDir, getClipsDir } = require('../lib/storage');
 const {
-  CLIPS_DIR,
   analyzeRecordingAsync,
   readHighlights,
   cutClip,
@@ -24,12 +23,11 @@ const { readBookmarks, addBookmark, removeBookmark, searchChat, autoTags } = req
 const { invalidateRecordingsCache } = require('./record');
 
 const router = Router();
-const RECORDINGS_DIR = path.resolve(__dirname, '..', 'recordings');
 
 // Validate that the requested recording name corresponds to an actual mp4
-// inside RECORDINGS_DIR — prevents path traversal and pointing at random files.
+// inside getRecordingsDir() — prevents path traversal and pointing at random files.
 function resolveRecording(rawName) {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, rawName, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), rawName, '.mp4');
   if (!resolved) return null;
   if (!fs.existsSync(resolved.full)) return null;
   return resolved.name;
@@ -74,12 +72,19 @@ router.post('/api/highlights/analyze', async (req, res) => {
   }
 });
 
+function parseNonNegFinite(val) {
+  if (val === null || val === undefined || typeof val === 'boolean' || Array.isArray(val)) return NaN;
+  if (typeof val === 'string' && val.trim() === '') return NaN;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : NaN;
+}
+
 router.post('/api/highlights/cut', async (req, res) => {
   const name = resolveRecording(req.body?.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
-  const startSec = Number(req.body?.startSec);
-  const endSec = Number(req.body?.endSec);
-  if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0 || endSec <= startSec) {
+  const startSec = parseNonNegFinite(req.body?.startSec);
+  const endSec = parseNonNegFinite(req.body?.endSec);
+  if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec <= startSec) {
     return res.status(400).json({ error: 'invalid startSec/endSec' });
   }
   const vertical = ['crop', 'blur', 'pk-split'].includes(req.body?.vertical) ? req.body.vertical : 'none';
@@ -101,7 +106,7 @@ router.post('/api/highlights/cut', async (req, res) => {
 
 router.delete('/api/highlights/clip/:name', (req, res) => {
   try {
-    const resolved = resolveInsideDir(CLIPS_DIR, req.params.name, '.mp4');
+    const resolved = resolveInsideDir(getClipsDir(), req.params.name, '.mp4');
     if (!resolved || !fs.existsSync(resolved.full)) {
       return res.status(404).json({ error: 'clip not found' });
     }
@@ -166,8 +171,8 @@ router.get('/api/bookmarks/:recording', (req, res) => {
 router.post('/api/bookmarks', (req, res) => {
   const name = resolveRecording(req.body?.recording);
   if (!name) return res.status(404).json({ error: 'recording not found' });
-  const timeSec = Number(req.body?.timeSec);
-  if (!Number.isFinite(timeSec) || timeSec < 0) return res.status(400).json({ error: 'invalid timeSec' });
+  const timeSec = parseNonNegFinite(req.body?.timeSec);
+  if (!Number.isFinite(timeSec)) return res.status(400).json({ error: 'invalid timeSec' });
   const note = String(req.body?.note || '');
   try {
     const bm = addBookmark(name, timeSec, note);

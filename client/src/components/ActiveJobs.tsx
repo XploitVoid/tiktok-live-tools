@@ -1,12 +1,14 @@
-import { useState, useEffect, useCallback, useRef, useImperativeHandle, forwardRef, useMemo } from 'react'
+import { useState, useEffect, useCallback, useImperativeHandle, forwardRef, useMemo } from 'react'
 import { Circle, RefreshCw, Square, Scissors, Loader2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { EmptyState, ListRowSkeleton } from '@/components/ui/empty-state'
 import { useI18n } from '@/lib/i18n'
 import { useEventStream } from '@/lib/useEventStream'
 import { fmtBytes, fmtDuration, fmtTime } from '@/lib/format'
 import { getJobs, stopRecord, cutLiveClip } from '@/lib/api'
+import { formatDisplayHandle } from '@/lib/utils'
 import { PlatformBadge } from '@/components/PlatformBadge'
 import type { RecordJob } from '@/lib/types'
 import { toast } from 'sonner'
@@ -24,11 +26,37 @@ function triggerDownload(url: string, filename: string) {
   a.remove()
 }
 
+function LiveElapsed({
+  startedAt,
+  exited,
+  exitedAt,
+}: {
+  startedAt: number
+  exited?: boolean
+  exitedAt?: number | null
+}) {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (exited) return
+    const id = setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
+    return () => clearInterval(id)
+  }, [exited])
+
+  const elapsed = (exited ? (exitedAt || now) : now) - startedAt
+  return (
+    <span className={`text-xs font-mono tabular-nums ${exited ? 'text-muted-foreground' : 'text-emerald-400'}`}>
+      {fmtDuration(elapsed)}
+    </span>
+  )
+}
+
 export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, ref) {
   const { t } = useI18n()
   const [jobs, setJobs] = useState<RecordJob[]>([])
-  const jobsRef = useRef<RecordJob[]>([])
-  const [now, setNow] = useState(() => Date.now())
+  const [loading, setLoading] = useState(true)
   const [cuttingByJob, setCuttingByJob] = useState<Record<number, number>>({})
   const [stoppingIds, setStoppingIds] = useState<Set<number>>(() => new Set())
 
@@ -36,9 +64,18 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
     try {
       const data = await getJobs()
       setJobs(data)
-      jobsRef.current = data
-      setNow(Date.now())
-    } catch { /* ignore */ }
+    } catch { /* ignore */ } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    getJobs()
+      .then((data) => { if (active) setJobs(data) })
+      .catch(() => { /* ignore */ })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
   }, [])
 
   useImperativeHandle(ref, () => ({ refresh }), [refresh])
@@ -47,22 +84,12 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
     jobs: (data: unknown) => {
       if (Array.isArray(data)) {
         setJobs(data as RecordJob[])
-        jobsRef.current = data as RecordJob[]
-        setNow(Date.now())
+        setLoading(false)
       }
     },
   }), [])
 
   useEventStream('channels=jobs', sseHandlers, true)
-
-  // Re-render durations every second for active jobs (only while visible)
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (document.hidden) return
-      if (jobsRef.current.some((j) => !j.exited)) setNow(Date.now())
-    }, 1000)
-    return () => clearInterval(id)
-  }, [])
 
   const handleStop = async (id: number) => {
     setStoppingIds((prev) => new Set(prev).add(id))
@@ -105,7 +132,7 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
 
   return (
     <Card>
-      <CardContent className="pt-5">
+      <CardContent>
         <div className="flex items-center justify-between mb-3">
           <h2 className="font-semibold flex items-center gap-2 text-foreground">
             <Circle className="w-4 h-4 text-emerald-400 fill-emerald-400" />
@@ -116,17 +143,21 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
           </Button>
         </div>
         <div className="space-y-1.5 text-sm">
-          {jobs.length === 0 ? (
-            <p className="text-muted-foreground text-xs">{t('noJobs')}</p>
+          {loading ? (
+            <ListRowSkeleton rows={2} />
+          ) : jobs.length === 0 ? (
+            <EmptyState
+              icon={Circle}
+              title={t('jobsEmptyTitle')}
+              description={t('jobsEmptyDesc')}
+            />
           ) : (
-            jobs.map((j) => {
-              const elapsed = (j.exited ? (j.exitedAt || now) : now) - j.startedAt
-              return (
+            jobs.map((j) => (
                 <div key={j.id}>
                   <div className="flex items-center gap-2 flex-wrap bg-secondary/70 border border-border/50 rounded-lg px-2.5 py-1.5">
                     <Badge
                       variant={j.exited ? 'secondary' : 'default'}
-                      className={j.exited ? 'text-[10px]' : 'bg-primary text-primary-foreground text-[10px] border-0 gap-1'}
+                      className={j.exited ? 'text-[11px]' : 'bg-primary text-primary-foreground text-[11px] border-0 gap-1'}
                     >
                       {j.exited ? (
                         `${t('jobExited')} ${j.exitCode ?? ''}`
@@ -138,29 +169,27 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
                       )}
                     </Badge>
                     <PlatformBadge platform={j.platform || 'tiktok'} />
-                    <span className="font-medium font-mono text-sm">@{j.username}</span>
+                    <span className="font-medium font-mono text-sm">{formatDisplayHandle(j.platform, j.username)}</span>
                     <span className="text-xs text-muted-foreground font-mono">{j.kind}/{j.quality}</span>
                     {!!j.part && j.part > 1 && (
-                      <Badge variant="outline" className="text-[10px]">{t('jobPart')} {j.part}</Badge>
+                      <Badge variant="outline" className="text-[11px]">{t('jobPart')} {j.part}</Badge>
                     )}
                     {!!j.retryCount && j.retryCount > 0 && (
-                      <Badge variant="outline" className="text-[10px] text-amber-300 border-amber-500/40">
+                      <Badge variant="outline" className="text-[11px] text-amber-300 border-amber-500/40">
                         {t('jobRetry')}{j.retryCount}
                       </Badge>
                     )}
-                    <span className={`text-xs font-mono ${j.exited ? 'text-muted-foreground' : 'text-emerald-400'}`}>
-                      {fmtDuration(elapsed)}
-                    </span>
+                    <LiveElapsed startedAt={j.startedAt} exited={j.exited} exitedAt={j.exitedAt} />
                     {!j.exited && j.stats && (
-                      <span className="text-[11px] font-mono text-sky-300/90">
+                      <span className="text-[11px] font-mono tabular-nums text-sky-300/90">
                         {j.stats.fps ? `${j.stats.fps}fps` : ''}
                         {j.stats.bitrate ? ` · ${j.stats.bitrate}` : ''}
                         {j.stats.speed ? ` · ${j.stats.speed}` : ''}
                       </span>
                     )}
                     <span className="text-xs text-muted-foreground flex-1 truncate">{j.file}</span>
-                    <span className="text-xs text-muted-foreground">{fmtBytes(j.sizeBytes)}</span>
-                    <span className="text-xs text-muted-foreground">{fmtTime(j.startedAt)}</span>
+                    <span className="text-xs text-muted-foreground font-mono tabular-nums">{fmtBytes(j.sizeBytes)}</span>
+                    <span className="text-xs text-muted-foreground font-mono tabular-nums">{fmtTime(j.startedAt)}</span>
                     {!j.exited && (
                       <div className="flex items-center gap-1 shrink-0">
                         {([30, 60] as const).map((sec) => {
@@ -186,7 +215,14 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
                             </Button>
                           )
                         })}
-                        <Button variant="destructive" size="icon-xs" disabled={stoppingIds.has(j.id)} onClick={() => handleStop(j.id)}>
+                        <Button
+                          variant="destructive"
+                          size="icon-xs"
+                          disabled={stoppingIds.has(j.id)}
+                          onClick={() => handleStop(j.id)}
+                          title={t('btnStopRec')}
+                          aria-label={`${t('btnStopRec')} ${formatDisplayHandle(j.platform, j.username)}`}
+                        >
                           {stoppingIds.has(j.id) ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3" />}
                         </Button>
                       </div>
@@ -196,8 +232,7 @@ export const ActiveJobs = forwardRef<ActiveJobsRef>(function ActiveJobs(_props, 
                     <pre className="text-xs text-destructive ml-4 whitespace-pre-wrap mt-0.5">{j.lastErr}</pre>
                   )}
                 </div>
-              )
-            })
+              ))
           )}
         </div>
       </CardContent>

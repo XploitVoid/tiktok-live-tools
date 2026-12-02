@@ -44,7 +44,7 @@ export function WordCloudPanel({ recording, hasEvents }: Props) {
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
+      <CardContent className="space-y-3">
         <div className="flex items-center gap-2">
           <Hash className="w-4 h-4 text-emerald-400" />
           <h2 className="font-semibold">{t('wcTitle')}</h2>

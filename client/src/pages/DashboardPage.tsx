@@ -2,14 +2,17 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Activity, Users, Gem, MessageSquare, Radio, Filter, Clock, RefreshCw, AlertTriangle } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Header } from '@/components/Header'
+import { AppShell } from '@/components/AppShell'
+import { EmptyState } from '@/components/ui/empty-state'
 import { ChatEventRow } from '@/components/ChatEventRow'
 import { PlatformBadge } from '@/components/PlatformBadge'
+import { getChatDashboard } from '@/lib/api'
 import { useI18n } from '@/lib/i18n'
 import { useEventStream } from '@/lib/useEventStream'
 import { fmtTime } from '@/lib/format'
-import { formatChannelUrl, normalizePlatform } from '@/lib/utils'
+import { formatChannelUrl, formatDisplayHandle, normalizePlatform } from '@/lib/utils'
 import type { ChatEvent, Platform } from '@/lib/types'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -104,10 +107,10 @@ function isStreamStale(health: StreamHealth | null | undefined, now: number): bo
 function StatCard({ icon, value, label }: { icon: React.ReactNode; value: number; label: string }) {
   return (
     <Card>
-      <CardContent className="pt-4 pb-3 flex items-center gap-3">
+      <CardContent className="flex items-center gap-3">
         {icon}
         <div>
-          <div className="text-xl font-bold font-mono">{value.toLocaleString()}</div>
+          <div className="text-xl font-bold font-mono tabular-nums">{value.toLocaleString()}</div>
           <div className="text-xs text-muted-foreground">{label}</div>
         </div>
       </CardContent>
@@ -131,7 +134,7 @@ function StreamCard({ stream, allKeys, now }: { stream: DashboardStream; allKeys
 
   return (
     <Card className="border-border/50">
-      <CardContent className="pt-4 pb-3">
+      <CardContent>
         {/* Stream header */}
         <div className="flex items-center gap-2 mb-2 min-w-0">
           <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${color.bg} animate-pulse`} />
@@ -141,11 +144,12 @@ function StreamCard({ stream, allKeys, now }: { stream: DashboardStream; allKeys
             rel="noopener noreferrer"
             className={`font-semibold text-sm ${color.text} hover:underline truncate`}
           >
-            @{stream.username}
+            {formatDisplayHandle(plat, stream.username)}
           </a>
           <PlatformBadge platform={plat} />
           <span className="flex-1" />
-          <span className={`w-2 h-2 rounded-full shrink-0 ${statusColor}`} title={statusTitle} />
+          <span className={`w-2 h-2 rounded-full shrink-0 ${statusColor}`} title={statusTitle} aria-hidden="true" />
+          <span className="sr-only">{statusTitle}</span>
         </div>
 
         {/* Stats grid */}
@@ -171,7 +175,7 @@ function StreamCard({ stream, allKeys, now }: { stream: DashboardStream; allKeys
         </div>
 
         {/* Health indicators */}
-        <div className="flex items-center gap-2.5 mt-2 text-[10px] text-muted-foreground font-mono tabular-nums">
+        <div className="flex items-center gap-2.5 mt-2 text-[11px] text-muted-foreground font-mono tabular-nums">
           <span className="inline-flex items-center gap-1"><Clock className="w-3 h-3" /> {uptimeStr}</span>
           {health && health.reconnectCount > 0 && (
             <span className="inline-flex items-center gap-1 text-amber-300"><RefreshCw className="w-3 h-3" /> {health.reconnectCount}</span>
@@ -205,10 +209,12 @@ function FilterChips({
 
   return (
     <div className="flex flex-wrap gap-1.5 items-center">
-      <Filter className="w-3 h-3 text-muted-foreground" />
+      <Filter className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
       <button
+        type="button"
         onClick={onClear}
-        className={`px-2 py-0.5 rounded-full text-[10px] border transition-colors ${
+        aria-pressed={filter.size === 0}
+        className={`px-2 py-0.5 rounded-full text-[11px] border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           filter.size === 0
             ? 'bg-foreground/10 text-foreground border-foreground/20 font-semibold'
             : 'bg-transparent text-muted-foreground border-border hover:bg-secondary'
@@ -222,21 +228,23 @@ function FilterChips({
         const active = filter.has(key)
         return (
           <button
+            type="button"
             key={key}
             onClick={() => onToggle(key)}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border transition-colors ${
+            aria-pressed={active}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
               active
                 ? `${color.badge} font-semibold`
                 : filter.size === 0
-                  ? `${color.badge} opacity-80`
-                  : 'bg-transparent text-muted-foreground border-border hover:bg-secondary opacity-50'
+                  ? `${color.badge} opacity-85`
+                  : 'bg-transparent text-muted-foreground border-border hover:bg-secondary opacity-75 hover:opacity-100'
             }`}
           >
             <span className={`w-2 h-2 rounded-full ${color.bg}`} />
             {stream.platform && stream.platform !== 'tiktok' && (
-              <PlatformBadge platform={stream.platform} className="text-[9px] px-1 py-0" />
+              <PlatformBadge platform={stream.platform} className="text-[11px] px-1 py-0" />
             )}
-            @{stream.username}
+            {formatDisplayHandle(stream.platform, stream.username)}
           </button>
         )
       })}
@@ -250,7 +258,7 @@ function UnifiedChatLine({ event, color }: { event: UnifiedChatEvent; color: Str
   }
   const evPlat = normalizePlatform(event._platform)
   const streamBadge = event._username ? (
-    <span className={`inline-flex items-center gap-0.5 px-1.5 py-0 rounded text-[9px] font-mono font-semibold ${color.badge} border`}>
+    <span className={`inline-flex items-center gap-0.5 px-1.5 py-0 rounded text-[11px] font-mono font-semibold ${color.badge} border`}>
       <span className={`w-1.5 h-1.5 rounded-full ${color.bg}`} />
       {evPlat !== 'tiktok' ? `${evPlat}:` : ''}{event._username}
     </span>
@@ -265,15 +273,54 @@ export function DashboardPage() {
   const { t } = useI18n()
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [filter, setFilter] = useState<Set<string>>(new Set())
   const [now, setNow] = useState(() => Date.now())
   const [autoScroll, setAutoScroll] = useState(true)
   const feedRef = useRef<HTMLDivElement>(null)
   const nearBottomRef = useRef(true)
 
+  const loadSnapshot = useCallback(async () => {
+    const snap = await getChatDashboard<DashboardData>()
+    setData(snap)
+    setLoadError(null)
+    setNow(Date.now())
+  }, [])
+
+  const handleRetry = useCallback(async () => {
+    setLoading(true)
+    try {
+      await loadSnapshot()
+    } catch (e) {
+      setLoadError(e instanceof Error ? e.message : t('loadFailed'))
+    } finally {
+      setLoading(false)
+    }
+  }, [loadSnapshot, t])
+
+  useEffect(() => {
+    let active = true
+    getChatDashboard<DashboardData>()
+      .then((snap) => {
+        if (!active) return
+        setData(snap)
+        setLoadError(null)
+        setNow(Date.now())
+      })
+      .catch((e) => {
+        if (!active) return
+        setLoadError(e instanceof Error ? e.message : t('loadFailed'))
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => { active = false }
+  }, [t])
+
   const sseHandlers = useMemo(() => ({
     dashboard: (json: unknown) => {
       setData(json as DashboardData)
+      setLoadError(null)
       setNow(Date.now())
       setLoading(false)
     },
@@ -344,15 +391,13 @@ export function DashboardPage() {
   const isLive = data && data.totalStreams > 0
 
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-4">
-      <Header />
-
+    <AppShell width="wide" pageTitle={t('dashTitle')}>
       {/* Page title */}
       <div className="flex items-center gap-2">
-        <Activity className="w-5 h-5 text-emerald-400" />
-        <h2 className="text-lg font-bold">{t('dashTitle')}</h2>
+        <Activity className="w-5 h-5 text-emerald-400" aria-hidden="true" />
+        <h1 className="text-lg font-bold">{t('dashTitle')}</h1>
         {isLive && (
-          <Badge className="bg-red-600 text-white text-[10px] animate-pulse">
+          <Badge className="bg-red-600 text-white text-[11px] animate-pulse">
             <Radio className="w-3 h-3 mr-1" /> LIVE
           </Badge>
         )}
@@ -377,7 +422,7 @@ export function DashboardPage() {
 
       {/* Unified chat feed */}
       <Card>
-        <CardContent className="pt-4 space-y-2">
+        <CardContent className="space-y-2">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="font-semibold text-sm flex items-center gap-2">
               <MessageSquare className="w-4 h-4 text-amber-400" />
@@ -411,9 +456,19 @@ export function DashboardPage() {
           <div
             ref={feedRef}
             onScroll={handleFeedScroll}
-            className="h-[400px] bg-secondary/50 border border-border rounded-lg p-2 overflow-y-auto text-xs space-y-0.5"
+            role="log"
+            aria-live="polite"
+            className="chat-feed h-[400px] bg-secondary/50 border border-border rounded-lg p-2 overflow-y-auto text-xs space-y-0.5"
           >
             {loading && !data && <p className="text-muted-foreground">{t('loading')}</p>}
+            {loadError && !data && (
+              <div className="flex items-center justify-between gap-2 text-destructive bg-destructive/10 border border-destructive/30 rounded px-3 py-2">
+                <span>{t('loadFailed')}: {loadError}</span>
+                <Button variant="outline" size="xs" onClick={() => void handleRetry()}>
+                  <RefreshCw className="w-3 h-3 mr-1" /> {t('retry')}
+                </Button>
+              </div>
+            )}
             {data && visibleFeed.length === 0 && (
               <p className="text-muted-foreground">{t('dashNoChat')}</p>
             )}
@@ -430,11 +485,12 @@ export function DashboardPage() {
 
       {/* Empty state */}
       {data && data.totalStreams === 0 && !loading && (
-        <div className="text-center py-8">
-          <p className="text-muted-foreground">{t('dashEmpty')}</p>
-          <p className="text-xs text-muted-foreground mt-1">{t('dashEmptyHint')}</p>
-        </div>
+        <EmptyState
+          icon={Radio}
+          title={t('dashEmpty')}
+          description={t('dashEmptyHint')}
+        />
       )}
-    </div>
+    </AppShell>
   )
 }

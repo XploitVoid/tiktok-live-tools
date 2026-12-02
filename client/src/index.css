@@ -1,13 +1,19 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "@fontsource-variable/inter";
+@import "@fontsource/ibm-plex-sans-thai/400.css";
+@import "@fontsource/ibm-plex-sans-thai/500.css";
+@import "@fontsource/ibm-plex-sans-thai/600.css";
+@import "@fontsource/ibm-plex-sans-thai/700.css";
+@import "@fontsource-variable/jetbrains-mono";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Geist Variable', sans-serif;
+    --font-sans: 'Inter Variable', 'IBM Plex Sans Thai', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono Variable', ui-monospace, 'Cascadia Mono', 'SFMono-Regular', Menlo, monospace;
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -47,6 +53,14 @@
     --radius-2xl: calc(var(--radius) * 1.8);
     --radius-3xl: calc(var(--radius) * 2.2);
     --radius-4xl: calc(var(--radius) * 2.6);
+    --color-surface-0: var(--surface-0);
+    --color-surface-1: var(--surface-1);
+    --color-surface-2: var(--surface-2);
+    --color-surface-3: var(--surface-3);
+    --color-status-live: var(--status-live);
+    --color-status-success: var(--status-success);
+    --color-status-warning: var(--status-warning);
+    --color-status-info: var(--status-info);
 }
 
 :root {
@@ -83,9 +97,18 @@
     --sidebar-accent-foreground: oklch(0.205 0 0);
     --sidebar-border: oklch(0.922 0 0);
     --sidebar-ring: oklch(0.708 0 0);
+    --surface-0: oklch(0.99 0 0);
+    --surface-1: oklch(1 0 0);
+    --surface-2: oklch(0.965 0 0);
+    --surface-3: oklch(0.935 0 0);
+    --status-live: oklch(0.58 0.22 18);
+    --status-success: oklch(0.55 0.16 155);
+    --status-warning: oklch(0.65 0.16 75);
+    --status-info: oklch(0.55 0.14 235);
 }
 
 .dark {
+    color-scheme: dark;
     --background: oklch(0.115 0.006 260);
     --foreground: oklch(0.95 0.005 260);
     --card: oklch(0.148 0.007 260);
@@ -118,6 +141,14 @@
     --sidebar-accent-foreground: oklch(0.93 0.01 260);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.65 0.24 350);
+    --surface-0: oklch(0.11 0.006 260);
+    --surface-1: oklch(0.148 0.007 260);
+    --surface-2: oklch(0.185 0.008 260);
+    --surface-3: oklch(0.22 0.009 260);
+    --status-live: oklch(0.62 0.22 18);
+    --status-success: oklch(0.72 0.16 155);
+    --status-warning: oklch(0.78 0.16 75);
+    --status-info: oklch(0.72 0.14 235);
 }
 
 @layer base {
@@ -158,4 +189,18 @@
   background-size: 400px 100%;
   animation: shimmer 1.6s infinite;
   border-radius: 8px;
+}
+
+.chat-feed > * {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

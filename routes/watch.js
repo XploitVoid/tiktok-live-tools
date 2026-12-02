@@ -8,7 +8,8 @@ const {
 } = require('../lib/providers');
 const watcher = require('../lib/watcher');
 const accounts = require('../lib/accounts');
-const { safeError, sanitizeQuality, sanitizeAudioBitrate } = require('../lib/utils');
+const stealth = require('../lib/stealth');
+const { safeError, sanitizeQuality, sanitizeAudioBitrate, registerSummaryStreamUrls } = require('../lib/utils');
 
 function validateWatchAccountId(raw, platform) {
   if (raw === undefined) return { ok: true, value: undefined };
@@ -157,16 +158,19 @@ router.get('/api/watch/live-streams', async (_req, res) => {
       while (i < entries.length) {
         const { platform, username, accountId } = entries[i++];
         try {
+          stealth.assertStealthTransportAllowed(platform, { accountId });
           const provider = getProvider(platform);
           const apiData = await provider.fetchLiveStatus(username, { accountId });
           if (!provider.isLive(apiData)) continue;
           const streams = provider.extractStreamUrls(apiData);
           if (!provider.hasStreamUrls(streams)) continue;
           const summary = provider.buildSummary(username, apiData, streams);
+          registerSummaryStreamUrls(summary);
           out.push({
             platform,
             username,
             live: true,
+            roomId: summary.roomId || null,
             title: summary.title || null,
             viewerCount: summary.viewerCount ?? null,
             coverUrl: summary.coverUrl || null,
@@ -175,7 +179,14 @@ router.get('/api/watch/live-streams', async (_req, res) => {
               uniqueId: summary.owner.uniqueId || undefined,
               avatarThumb: summary.owner.avatarThumb || extractAvatarThumb(apiData?.user),
             } : undefined,
-            streams: { hls: streams.hls, hlsByQuality: streams.hlsByQuality, flv: streams.flv, cmaf: streams.cmaf },
+            streams: {
+              hls: streams.hls,
+              hlsByQuality: streams.hlsByQuality,
+              flv: streams.flv,
+              cmaf: streams.cmaf,
+              audioByQuality: streams.audioByQuality,
+              hevc: streams.hevc,
+            },
           });
         } catch {
           // ignore individual failures so one bad user doesn't kill the response

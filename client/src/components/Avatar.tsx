@@ -14,7 +14,7 @@ function colorFor(name: string): string {
   let hash = 0
   for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) | 0
   const hue = Math.abs(hash) % 360
-  return `hsl(${hue}, 60%, 45%)`
+  return `hsl(${hue}, 55%, 38%)`
 }
 
 function initialOf(name: string): string {
@@ -40,7 +40,7 @@ export function Avatar({ url, name = '', size = 18, className = '' }: Props) {
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailedUrl(safeUrl)}
-        className={`rounded-full object-cover bg-zinc-700 inline-block flex-shrink-0 ${className}`}
+        className={`rounded-full object-cover bg-muted inline-block flex-shrink-0 ${className}`}
         style={{ width: px, height: px }}
       />
     )

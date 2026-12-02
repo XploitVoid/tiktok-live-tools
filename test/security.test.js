@@ -257,8 +257,13 @@ test('server HTTP integration: auth cookie, DNS rebinding, CSRF, traversal, and 
     assert.equal(healthRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(healthRes.headers.get('x-frame-options'), 'SAMEORIGIN');
     assert.ok(healthRes.headers.get('content-security-policy'));
-    assert.match(healthRes.headers.get('content-security-policy'), /worker-src 'self' blob:/);
+    const csp = healthRes.headers.get('content-security-policy');
+    assert.match(csp, /worker-src 'self' blob:/);
+    assert.match(csp, /connect-src 'self' https:\/\/cdn\.jsdelivr\.net\/npm\/hls\.js@1\.5\.17\/dist\/hls\.min\.js\.map https:\/\/cdn\.jsdelivr\.net\/npm\/flv\.js@1\.6\.2\/dist\/flv\.min\.js\.map;/);
     assert.ok(healthRes.headers.get('permissions-policy'));
+
+    const favRes = await fetch(`${baseUrl}/favicon.ico`);
+    assert.ok(favRes.status === 200 || favRes.status === 204, `expected 200 or 204 for /favicon.ico, got ${favRes.status}`);
 
     // 2. DNS rebinding Host header rejected with 421 (test using raw http.request since fetch forbids Host override)
     const http = require('node:http');
@@ -332,6 +337,11 @@ test('server HTTP integration: auth cookie, DNS rebinding, CSRF, traversal, and 
       headers: { Cookie: cookieHeader, 'Sec-Fetch-Site': 'cross-site' },
     });
     assert.equal(csrfGetUpper.status, 403);
+
+    const csrfGetBrowse = await fetch(`${baseUrl}/api/storage/browse`, {
+      headers: { Cookie: cookieHeader, 'Sec-Fetch-Site': 'cross-site' },
+    });
+    assert.equal(csrfGetBrowse.status, 403);
 
     // 7. Path traversal & non-mp4 extension rejected
     const badName = await fetch(`${baseUrl}/api/recordings/..%2fpackage.json`, {
@@ -916,5 +926,436 @@ test('Phase 6 security regressions: auth brute-force limiter, no query token, fa
       setTimeout(() => { try { child.kill('SIGKILL'); } catch {} resolve(); }, 3000);
     });
     fs.rmSync(tempSet, { force: true });
+  }
+});
+
+test('Roadmap Phase 1 security: Batch 1 CDN allowlist, cookie redaction, host SSRF guards, and per-platform stealth', async () => {
+  const accounts = require('../lib/accounts');
+  const stealth = require('../lib/stealth');
+  const chzzk = require('../lib/providers/chzzk');
+  const bilibili = require('../lib/providers/bilibili');
+  const twitcast = require('../lib/providers/twitcast');
+  const rumble = require('../lib/providers/rumble');
+
+  // 1. CDN allowlist accepts HTTPS Batch 1 domains and rejects HTTP, credentials, and spoofed suffixes
+  for (const okUrl of [
+    'https://livecloud.pstatic.net/hls/master.m3u8',
+    'https://livecloud-thumb.akamaized.net/img_1080.jpg',
+    'https://d1--cn-gotcha04.bilivideo.com/live/stream.m3u8',
+    'https://i0.hdslb.com/bfs/live/cover.jpg',
+    'https://dl.twitcasting.tv/live/stream.m3u8',
+    'https://hugh.cdn.rumble.cloud/live/master.m3u8',
+    'https://1a-1791.com/live/stream.m3u8',
+    'https://sp.rmbl.ws/thumb.jpg',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(okUrl), true, `expected allowed: ${okUrl}`);
+  }
+
+  for (const badUrl of [
+    'http://livecloud.pstatic.net/hls/master.m3u8',
+    'https://user:pass@livecloud.pstatic.net/hls/master.m3u8',
+    'https://pstatic.net.evil.com/hls/master.m3u8',
+    'https://bilivideo.com.evil.com/live/stream.m3u8',
+    'https://rumble.com.evil.com/live/stream.m3u8',
+    'https://evil.akamaized.net/img.jpg',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(badUrl), false, `expected blocked: ${badUrl}`);
+  }
+
+  // 2. safeError redacts Batch 1 sensitive cookie tokens
+  const rawErr = 'Cookie: NID_AUT=nidAutSec1; NID_SES=nidSesSec2; SESSDATA=biliSessSec3; bili_jct=biliJctSec4; DedeUserID=881122; tc_id=tcIdSec5; tc_ss=tcSsSec6; cf_clearance=cfClrSec7';
+  const redacted = utils.safeError(new Error(rawErr));
+  for (const secret of ['nidAutSec1', 'nidSesSec2', 'biliSessSec3', 'biliJctSec4', '881122', 'tcIdSec5', 'tcSsSec6', 'cfClrSec7']) {
+    assert.equal(redacted.includes(secret), false, `secret leaked in safeError: ${secret}`);
+  }
+
+  // 3. fetchViaYtDlp SSRF host checks reject non-platform URLs
+  assert.equal(await chzzk.fetchViaYtDlp('https://evil.com/live'), null);
+  assert.equal(await bilibili.fetchViaYtDlp('https://evil.com/123'), null);
+  assert.equal(await twitcast.fetchViaYtDlp('https://evil.com/user'), null);
+  assert.equal(await rumble.fetchViaYtDlp('https://evil.com/c/test'), null);
+
+  // 4. All 9 platforms registered in ACCOUNT_PLATFORMS and stealth aliases work
+  for (const plat of ['tiktok', 'twitch', 'youtube', 'kick', 'soop', 'chzzk', 'bilibili', 'twitcast', 'rumble']) {
+    assert.equal(accounts.ACCOUNT_PLATFORMS.has(plat), true, `missing ACCOUNT_PLATFORMS entry: ${plat}`);
+  }
+  const prevStealth = stealth.getStealthPlatforms();
+  try {
+    const updated = stealth.setStealthPlatforms({ czk: true, bili: true, twitcasting: true, rumble: true }, { persist: false });
+    assert.equal(updated.chzzk, true);
+    assert.equal(updated.bilibili, true);
+    assert.equal(updated.twitcast, true);
+    assert.equal(updated.rumble, true);
+  } finally {
+    stealth.setStealthPlatforms(prevStealth, { persist: false });
+  }
+});
+
+test('Roadmap Phase 2 security: Batch 2 CDN allowlist, cookie redaction, host SSRF guards, and per-platform stealth', async () => {
+  const accounts = require('../lib/accounts');
+  const stealth = require('../lib/stealth');
+  const live17 = require('../lib/providers/17live');
+  const younow = require('../lib/providers/younow');
+  const mixch = require('../lib/providers/mixch');
+  const rutube = require('../lib/providers/rutube');
+
+  // 1. CDN allowlist accepts HTTPS Batch 2 domains and rejects HTTP, credentials, and spoofed suffixes
+  for (const okUrl of [
+    'https://cdn.17app.co/cover.jpg',
+    'https://live.17cdn.net/hls/stream.m3u8',
+    'https://hls.younow.com/live/master.m3u8',
+    'https://ynassets.younow.com/user/live/1/1.jpg',
+    'https://d-hls.mixch.tv/live/123/master.m3u8',
+    'https://video.rtbcdn.ru/live/master.m3u8',
+    'https://pic.rutubelist.ru/video/thumb.jpg',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(okUrl), true, `expected allowed: ${okUrl}`);
+  }
+
+  for (const badUrl of [
+    'http://live.17cdn.net/hls/stream.m3u8',
+    'https://user:pass@hls.younow.com/live/master.m3u8',
+    'https://17app.co.evil.com/cover.jpg',
+    'https://younow.com.evil.com/live/master.m3u8',
+    'https://mixch.tv.evil.com/live/master.m3u8',
+    'https://rtbcdn.ru.evil.com/live/master.m3u8',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(badUrl), false, `expected blocked: ${badUrl}`);
+  }
+
+  // 2. safeError redacts Batch 2 sensitive cookie tokens
+  const rawErr = 'Cookie: mixch_session=mixSec123; rt_session=rtSec456';
+  const redacted = utils.safeError(new Error(rawErr));
+  for (const secret of ['mixSec123', 'rtSec456']) {
+    assert.equal(redacted.includes(secret), false, `secret leaked in safeError: ${secret}`);
+  }
+
+  // 3. fetchViaYtDlp SSRF host checks reject non-platform URLs
+  assert.equal(await live17.fetchViaYtDlp('https://evil.com/live'), null);
+  assert.equal(await younow.fetchViaYtDlp('https://evil.com/live'), null);
+  assert.equal(await mixch.fetchViaYtDlp('https://evil.com/live'), null);
+  assert.equal(await rutube.fetchViaYtDlp('https://evil.com/live'), null);
+
+  // 4. All 13 platforms registered in ACCOUNT_PLATFORMS and stealth aliases work
+  for (const plat of ['tiktok', 'twitch', 'youtube', 'kick', 'soop', 'chzzk', 'bilibili', 'twitcast', 'rumble', '17live', 'younow', 'mixch', 'rutube']) {
+    assert.equal(accounts.ACCOUNT_PLATFORMS.has(plat), true, `missing ACCOUNT_PLATFORMS entry: ${plat}`);
+  }
+  const prevStealth = stealth.getStealthPlatforms();
+  try {
+    const updated = stealth.setStealthPlatforms({ live17: true, mikucha: true, younow: true, rutube: true }, { persist: false });
+    assert.equal(updated['17live'], true);
+    assert.equal(updated.mixch, true);
+    assert.equal(updated.younow, true);
+    assert.equal(updated.rutube, true);
+  } finally {
+    stealth.setStealthPlatforms(prevStealth, { persist: false });
+  }
+});
+
+test('Roadmap Phase 3 security: Generic yt-dlp SSRF/flag-injection guards, Batch 3 CDN allowlist, and cookie redaction', async () => {
+  const accounts = require('../lib/accounts');
+  const stealth = require('../lib/stealth');
+  const ytdlp = require('../lib/providers/ytdlp');
+
+  // 1. SSRF, protocol, credential, and CLI flag-injection guards on normalizeUsername
+  for (const badTarget of [
+    'http://live.douyin.com/123',
+    'file:///etc/passwd',
+    'javascript:alert(1)',
+    'https://127.0.0.1/live',
+    'https://localhost/live',
+    'https://169.254.169.254/latest/meta-data',
+    'https://[::1]/live',
+    'https://user:pass@huya.com/123',
+    '--exec=calc',
+    '-o',
+    'https://huya.com/room with spaces',
+  ]) {
+    assert.equal(ytdlp.normalizeUsername(badTarget), '', `expected rejected target: ${badTarget}`);
+  }
+
+  // 2. Batch 3 CDN allowlist accepts HTTPS media hosts and rejects HTTP/credentials/spoofs
+  for (const okUrl of [
+    'https://video.twimg.com/ext_tw_video/1/pl.m3u8',
+    'https://pull-flv.douyincdn.com/live/stream.flv',
+    'https://hls.douyucdn.cn/live/stream.m3u8',
+    'https://al.flv.huya.com/src/room.flv',
+    'https://tx.kwaicdn.com/live/stream.m3u8',
+    'https://hls.pandalive.co.kr/live/master.m3u8',
+    'https://hls.flextv.co.kr/live/master.m3u8',
+    'https://hls.popkontv.com/live/master.m3u8',
+    'https://cdn.rplay.live/live/master.m3u8',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(okUrl), true, `expected allowed: ${okUrl}`);
+  }
+
+  for (const badUrl of [
+    'http://pull-flv.douyincdn.com/live/stream.flv',
+    'https://user:pass@al.flv.huya.com/src/room.flv',
+    'https://douyincdn.com.evil.com/live/stream.flv',
+    'https://huya.com.evil.com/src/room.flv',
+  ]) {
+    assert.equal(utils.isAllowedCdnUrl(badUrl), false, `expected blocked: ${badUrl}`);
+  }
+
+  // 3. safeError redacts Batch 3 sensitive tokens
+  const rawErr = 'Cookie: auth_token=xAuthSec1; ct0=xCt0Sec2; ttwid=dyTtwidSec3; acf_auth=dyuAuthSec4; acf_ltkid=dyuLtkSec5';
+  const redacted = utils.safeError(new Error(rawErr));
+  for (const secret of ['xAuthSec1', 'xCt0Sec2', 'dyTtwidSec3', 'dyuAuthSec4', 'dyuLtkSec5']) {
+    assert.equal(redacted.includes(secret), false, `secret leaked in safeError: ${secret}`);
+  }
+
+  // 4. Account & stealth integration
+  assert.equal(accounts.ACCOUNT_PLATFORMS.has('ytdlp'), true);
+  const prevStealth = stealth.getStealthPlatforms();
+  try {
+    const updated = stealth.setStealthPlatforms({ douyin: true }, { persist: false });
+    assert.equal(updated.ytdlp, true);
+  } finally {
+    stealth.setStealthPlatforms(prevStealth, { persist: false });
+  }
+});
+
+test('Audit security fixes: dynamic CDN registry bounds/SSRF guards & strict WS/HLS host validation', async () => {
+  const bilibili = require('../lib/providers/bilibili');
+  const younow = require('../lib/providers/younow');
+
+  // 1. isAllowedCdnUrl remains strictly static while isAllowedProxyUrl authorizes server-discovered stream CDNs only
+  utils.clearDynamicCdnUrls();
+  const thirdPartyHls = 'https://d123456789.cloudfront.net/live/master.m3u8';
+  assert.equal(utils.isAllowedCdnUrl(thirdPartyHls), false);
+  assert.equal(utils.isAllowedProxyUrl(thirdPartyHls), false);
+
+  assert.equal(utils.registerDynamicCdnUrl(thirdPartyHls, { referer: 'https://www.flextv.co.kr/' }), true);
+  assert.equal(utils.isAllowedCdnUrl(thirdPartyHls), false, 'static allowlist must remain untouched');
+  assert.equal(utils.isAllowedProxyUrl(thirdPartyHls), true);
+  assert.equal(utils.getDynamicCdnReferer('d123456789.cloudfront.net'), 'https://www.flextv.co.kr/');
+
+  // Reject private/IP/credential URLs in dynamic CDN registration
+  assert.equal(utils.registerDynamicCdnUrl('https://127.0.0.1/live.m3u8'), false);
+  assert.equal(utils.registerDynamicCdnUrl('https://localhost/live.m3u8'), false);
+  assert.equal(utils.registerDynamicCdnUrl('https://169.254.169.254/latest'), false);
+  assert.equal(utils.registerDynamicCdnUrl('https://user:pass@d123456789.cloudfront.net/live.m3u8'), false);
+
+  // HTTP only allowed when explicitly registered as HTTP (not upgraded/downgraded across other hosts)
+  assert.equal(utils.isAllowedProxyUrl('http://d123456789.cloudfront.net/live/master.m3u8'), false);
+  assert.equal(utils.registerDynamicCdnUrl('http://stream.example.org/live.flv'), true);
+  assert.equal(utils.isAllowedProxyUrl('http://stream.example.org/live.flv'), true);
+  utils.clearDynamicCdnUrls();
+  assert.equal(utils.isAllowedProxyUrl(thirdPartyHls), false);
+
+  // 2. BiliBili & YouNow strict host validation rejects crafted hostnames
+  const craftedYn = await younow.fetchLiveStatus('craftedtest', {
+    noCache: true,
+    useYtDlpFallback: false,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: JSON.stringify({
+        errorCode: 0,
+        broadcastId: '9988',
+        media: { host: 'evil.younow.com/foo#@attacker.com', app: 'a', stream: 's' },
+      }),
+    }),
+  });
+  assert.equal(younow.isLive(craftedYn), false);
+
+  let attemptedWsUrl = '';
+  const { EventEmitter } = require('node:events');
+  const bSess = new bilibili.BilibiliChatSession('6', {
+    chatMeta: { roomId: '21452505' },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: JSON.stringify({
+        code: 0,
+        data: {
+          token: 'tok',
+          host_list: [{ host: 'attacker.com?x=.bilibili.com', wss_port: 443 }],
+        },
+      }),
+    }),
+    wsFactory: (url) => {
+      attemptedWsUrl = url;
+      const ws = new EventEmitter();
+      ws.readyState = 1;
+      ws.send = (d) => {
+        if (Buffer.isBuffer(d) && d.readUInt32BE(8) === 7) {
+          setImmediate(() => ws.emit('message', bilibili.encodeBilibiliPacket(8, { code: 0 }, 1)));
+        }
+      };
+      ws.close = () => { ws.readyState = 3; };
+      ws.terminate = () => { ws.readyState = 3; };
+      setImmediate(() => ws.emit('open'));
+      return ws;
+    },
+  });
+  await bSess.connect();
+  assert.equal(attemptedWsUrl, 'wss://broadcastlv.chat.bilibili.com/sub');
+  bSess.disconnect();
+});
+
+test('yt-dlp runtime security: password redaction, header sanitization, extractor-args injection guard', () => {
+  const utils = require('../lib/utils');
+  const settings = require('../lib/settings');
+  const ytdlpRuntime = require('../lib/ytdlp-runtime');
+
+  // 1. safeError redacts --video-password
+  const redacted = utils.safeError('Command failed: yt-dlp --video-password SuperSecret123 -- https://example.com');
+  assert.equal(redacted.includes('SuperSecret123'), false);
+  assert.ok(redacted.includes('--video-password [redacted]'));
+
+  // 2. sanitizeHttpHeaders strips Cookie, Authorization, CRLF, and private/http Origins
+  const cleanHeaders = ytdlpRuntime.sanitizeHttpHeaders({
+    Cookie: 'sessionid=secret',
+    Authorization: 'Bearer secret',
+    Referer: 'https://example.com/watch\r\nX-Injected: 1',
+    Origin: 'http://127.0.0.1:8080',
+    'User-Agent': 'Mozilla/5.0\r\nEvil: 1',
+  });
+  assert.equal(cleanHeaders.Cookie, undefined);
+  assert.equal(cleanHeaders.Authorization, undefined);
+  assert.equal(cleanHeaders.Origin, undefined);
+  assert.equal(cleanHeaders.Referer, 'https://example.com/watchX-Injected:%201');
+  assert.equal(cleanHeaders['User-Agent'], 'Mozilla/5.0Evil: 1');
+
+  // 3. sanitizeYtDlpExtractorArgs blocks flag injection & whitespace
+  assert.equal(
+    settings.sanitizeYtDlpExtractorArgs('--exec calc; youtube:player_client=web; bad arg; douyin:a=1'),
+    'youtube:player_client=web;douyin:a=1',
+  );
+
+  // 4. Proxy / transcode audioUrl SSRF guard rejects private or disallowed hosts
+  assert.equal(utils.isAllowedProxyUrl('http://127.0.0.1:8080/audio.m4a'), false);
+  assert.equal(utils.isAllowedProxyUrl('https://evil.internal.local/audio.m4a'), false);
+  assert.equal(utils.isAllowedProxyUrl('file:///etc/passwd'), false);
+});
+
+test('Audit Round 2 security regressions: dynamic CDN platform inference, TwitCast ss.hls.host injection guard, loopback no_proxy, strict numeric clip inputs', async () => {
+  const http = require('node:http');
+  const express = require('express');
+  const transcode = require('../lib/transcode');
+  const proxyConfig = require('../lib/proxy-config');
+  const twitcast = require('../lib/providers/twitcast');
+  const highlightsRouter = require('../routes/highlights');
+
+  // Bug #5: dynamic CDN tracks source platform so transcode.inferPlatformFromHost preserves 'ytdlp' instead of misclassifying as 'tiktok'
+  utils.registerSummaryStreamUrls({
+    platform: 'ytdlp',
+    referer: 'https://live.douyin.com/',
+    streams: { hls: 'https://edge-custom.examplecdn.net/live/stream.m3u8' },
+  });
+  assert.equal(utils.getDynamicCdnPlatform('edge-custom.examplecdn.net'), 'ytdlp');
+  assert.equal(transcode.inferPlatformFromHost('https://edge-custom.examplecdn.net/live/stream.m3u8'), 'ytdlp');
+
+  // Bug #12: TwitCast ss.hls.host rejects query-suffix bypass and includes userId on valid host
+  const bypassed = await twitcast.fetchLiveStatus('caster1', {
+    noCache: true,
+    forceAnon: true,
+    useYtDlpFallback: false,
+    fetchImpl: async (url) => {
+      if (url.includes('streamserver.php')) {
+        return { ok: true, status: 200, text: JSON.stringify({ movie: { id: 1, live: true }, hls: { host: 'attacker.example?.twitcasting.tv', proto: 'https' } }) };
+      }
+      return { ok: false, status: 404, text: '' };
+    },
+  });
+  assert.equal(bypassed.streams, null);
+
+  let requestedTwitUrl = null;
+  await twitcast.fetchLiveStatus('caster_ok', {
+    noCache: true,
+    forceAnon: true,
+    useYtDlpFallback: false,
+    fetchImpl: async (url) => {
+      if (url.includes('streamserver.php')) {
+        return { ok: true, status: 200, text: JSON.stringify({ movie: { id: 2, live: true }, hls: { host: 'live-01.twitcasting.tv', proto: 'https' } }) };
+      }
+      if (url.includes('metastream.m3u8')) {
+        requestedTwitUrl = url;
+        return { ok: true, status: 200, text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nhttps://live-01.twitcasting.tv/caster_ok/sub.m3u8' };
+      }
+      return { ok: false, status: 404, text: '' };
+    },
+  });
+  assert.equal(requestedTwitUrl, 'https://live-01.twitcasting.tv/caster_ok/metastream.m3u8?video=1');
+
+  // Bug #16: getFfmpegProxyEnv appends loopback exclusions to no_proxy/NO_PROXY
+  const prevRawProxy = proxyConfig.getProxyConfig?.()?.raw || '';
+  try {
+    if (proxyConfig.setProxyUrl) proxyConfig.setProxyUrl('http://127.0.0.1:8888');
+    const env = proxyConfig.getFfmpegProxyEnv();
+    if (Object.keys(env).length > 0) {
+      assert.ok(env.no_proxy.includes('127.0.0.1'));
+      assert.ok(env.NO_PROXY.includes('localhost'));
+      assert.ok(env.no_proxy.includes('::1'));
+    }
+  } finally {
+    if (proxyConfig.setProxyUrl) proxyConfig.setProxyUrl(prevRawProxy);
+  }
+
+  // Bug #25: /api/bookmarks and /api/highlights/cut reject null, "", boolean, array (must not coerce to 0)
+  const storage = require('../lib/storage');
+  const tmpMp4Name = `test_hl_sec_${Date.now()}.mp4`;
+  const tmpMp4Path = path.join(storage.RECORDINGS_DIR, tmpMp4Name);
+  fs.writeFileSync(tmpMp4Path, 'MP4');
+  const app = express();
+  app.use(express.json());
+  app.use(highlightsRouter);
+  const srv = http.createServer(app);
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    for (const bad of [null, '', false, []]) {
+      const bmRes = await fetch(`${base}/api/bookmarks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recording: tmpMp4Name, timeSec: bad, label: 'x' }),
+      });
+      assert.equal(bmRes.status, 400);
+      const cutRes = await fetch(`${base}/api/highlights/cut`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recording: tmpMp4Name, startSec: bad, endSec: 5 }),
+      });
+      assert.equal(cutRes.status, 400);
+    }
+  } finally {
+    await new Promise((r) => srv.close(r));
+    try { storage.deleteRecordingBundle(tmpMp4Name); } catch {}
+  }
+
+  // Storage browse/mkdir security checks (UNC, traversal, reserved names)
+  const settingsRouter = require('../routes/settings');
+  const os = require('node:os');
+  const tmpBrowseParent = fs.mkdtempSync(path.join(os.tmpdir(), 'tlr-sec-browse-'));
+  const appStorage = express();
+  appStorage.use(express.json());
+  appStorage.use(settingsRouter);
+  const srvStorage = http.createServer(appStorage);
+  await new Promise((r) => srvStorage.listen(0, '127.0.0.1', r));
+  try {
+    const base = `http://127.0.0.1:${srvStorage.address().port}`;
+    for (const badBrowse of ['\\\\evil\\share', '//evil/share', 'relative/dir']) {
+      const r = await fetch(`${base}/api/storage/browse?path=${encodeURIComponent(badBrowse)}`);
+      assert.equal(r.status, 400, `expected 400 for browse path ${badBrowse}`);
+    }
+    for (const badName of ['../evil', 'a/b', 'a\\b', '.hidden', 'CON', 'aux.txt', 'bad:name']) {
+      const r = await fetch(`${base}/api/storage/mkdir`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parentPath: tmpBrowseParent, name: badName }),
+      });
+      assert.equal(r.status, 400, `expected 400 for folder name ${badName}`);
+    }
+    const appDirMk = await fetch(`${base}/api/storage/mkdir`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parentPath: path.resolve(__dirname, '..'), name: 'sneaky_dir' }),
+    });
+    assert.equal(appDirMk.status, 400);
+  } finally {
+    await new Promise((r) => srvStorage.close(r));
+    fs.rmSync(tmpBrowseParent, { recursive: true, force: true });
   }
 });

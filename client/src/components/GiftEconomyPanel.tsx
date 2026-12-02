@@ -64,7 +64,7 @@ export function GiftEconomyPanel({ recording, hasEvents, onJump }: Props) {
   if (!hasEvents) {
     return (
       <Card>
-        <CardContent className="pt-5">
+        <CardContent>
           <div className="flex items-center gap-2 mb-2">
             <Gem className="w-4 h-4 text-pink-400" />
             <h2 className="font-semibold">{t('geTitle')}</h2>
@@ -79,7 +79,7 @@ export function GiftEconomyPanel({ recording, hasEvents, onJump }: Props) {
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
+      <CardContent className="space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-pink-400" />
@@ -118,7 +118,7 @@ export function GiftEconomyPanel({ recording, hasEvents, onJump }: Props) {
         {/* Heatmap bar chart */}
         {data && bins.length > 0 && (
           <div className="space-y-1">
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
+            <div className="text-[11px] text-muted-foreground uppercase tracking-wider font-semibold">
               {mode === 'gifts' ? t('geGiftHeatmap') : t('geChatHeatmap')}
             </div>
             <div
@@ -147,14 +147,14 @@ export function GiftEconomyPanel({ recording, hasEvents, onJump }: Props) {
         {/* Gift breakdown */}
         {data && data.giftBreakdown.length > 0 && (
           <div className="space-y-1">
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
+            <div className="text-[11px] text-muted-foreground uppercase tracking-wider font-semibold">
               {t('geBreakdown')}
             </div>
             <div className="flex flex-wrap gap-1.5">
               {data.giftBreakdown.map((g) => (
                 <span
                   key={g.name}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] bg-secondary/80 text-foreground/85 border border-border/70 tabular-nums"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-secondary/80 text-foreground/85 border border-border/70 tabular-nums"
                   title={`${g.diamonds.toLocaleString()} diamonds`}
                 >
                   {g.name} ×{g.count}{' '}
@@ -188,7 +188,7 @@ function StatBox({ icon, value, label, color }: { icon: ReactNode; value: string
         {icon}
         <span className={`font-mono font-semibold tabular-nums ${color}`}>{value}</span>
       </div>
-      <div className="text-[10px] text-muted-foreground truncate mt-0.5">{label}</div>
+      <div className="text-[11px] text-muted-foreground truncate mt-0.5">{label}</div>
     </div>
   )
 }

@@ -61,7 +61,7 @@ export function BookmarksPanel({ recording, currentTime, onJump }: Props) {
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
+      <CardContent className="space-y-3">
         <div className="flex items-center gap-2">
           <Bookmark className="w-4 h-4 text-orange-400" />
           <h2 className="font-semibold">{t('bmTitle')}</h2>

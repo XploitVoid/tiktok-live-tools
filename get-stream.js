@@ -7,30 +7,27 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 if (!process.env.QUIET_LOGS) process.env.QUIET_LOGS = '1';
-const {
-  normalizeUsername,
-  fetchApiLive,
-  isLiveFromApi,
-  extractStreamUrls,
-  buildSummary,
-} = require('./lib/room');
+const { getProvider, parseChannelInput } = require('./lib/providers');
+const stealth = require('./lib/stealth');
 const { safeError } = require('./lib/utils');
 
 async function main() {
-  const username = normalizeUsername(process.argv[2]);
+  const { platform, username } = parseChannelInput(process.argv[2], 'tiktok');
   if (!username) {
-    console.error('Usage: node get-stream.js <username>');
+    console.error('Usage: node get-stream.js <channel_or_url>');
     process.exit(2);
   }
 
   try {
-    const apiData = await fetchApiLive(username);
-    if (!isLiveFromApi(apiData)) {
-      console.error(`@${username} is not live right now.`);
+    stealth.assertStealthTransportAllowed(platform);
+    const provider = getProvider(platform);
+    const apiData = await provider.fetchLiveStatus(username);
+    if (!provider.isLive(apiData)) {
+      console.error(`${platform}:${username} is not live right now.`);
       process.exit(1);
     }
-    const streams = extractStreamUrls(apiData);
-    const out = buildSummary(username, apiData, streams);
+    const streams = provider.extractStreamUrls(apiData);
+    const out = provider.buildSummary(username, apiData, streams);
     console.log(JSON.stringify(out, null, 2));
   } catch (err) {
     console.error('Error:', safeError(err));

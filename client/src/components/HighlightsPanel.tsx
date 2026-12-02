@@ -218,14 +218,14 @@ export function HighlightsPanel({ recording, hasEvents, durationSec, currentTime
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
+      <CardContent className="space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-amber-400" />
             <h2 className="font-semibold">{t('highlights')}</h2>
             <span className="text-xs text-muted-foreground">({candidates.length})</span>
             {usedFallback && candidates.length > 0 && (
-              <Badge variant="secondary" className="text-[10px] bg-slate-700/40 text-slate-200 border-slate-700/50" title={t('hlFallbackHint')}>
+              <Badge variant="secondary" className="text-[11px] bg-slate-700/40 text-slate-200 border-slate-700/50" title={t('hlFallbackHint')}>
                 {t('hlFallbackBadge')}
               </Badge>
             )}
@@ -367,7 +367,7 @@ export function HighlightsPanel({ recording, hasEvents, durationSec, currentTime
               const col = idx % spriteMeta.cols
               const row = Math.floor(idx / spriteMeta.cols)
               return (
-                <div className="flex items-center gap-2 text-[10px] font-mono text-muted-foreground">
+                <div className="flex items-center gap-2 text-[11px] font-mono text-muted-foreground">
                   <div
                     className="rounded border border-border bg-black shrink-0"
                     style={{
@@ -449,7 +449,7 @@ export function HighlightsPanel({ recording, hasEvents, durationSec, currentTime
 
         {cutPercent !== null && (
           <div className="space-y-1">
-            <div className="flex justify-between text-[10px] font-mono text-muted-foreground">
+            <div className="flex justify-between text-[11px] font-mono text-muted-foreground">
               <span>{t('hlEncodingProgress')}</span>
               <span>{cutPercent}%</span>
             </div>
@@ -527,7 +527,7 @@ export function HighlightsPanel({ recording, hasEvents, durationSec, currentTime
           </div>
         )}
 
-        <p className="text-[10px] text-muted-foreground italic">{t('hlAuto')}</p>
+        <p className="text-[11px] text-muted-foreground italic">{t('hlAuto')}</p>
       </CardContent>
     </Card>
   )
@@ -579,19 +579,19 @@ function CandidateRow({
   return (
     <div className="bg-secondary/60 border border-border rounded-lg px-2 py-1.5 text-xs">
       <div className="flex items-center gap-1.5 flex-wrap">
-        <Badge variant="secondary" className={`text-[10px] ${reasonColor}`}>{reasonLabel}</Badge>
+        <Badge variant="secondary" className={`text-[11px] ${reasonColor}`}>{reasonLabel}</Badge>
         {moodLabel && (
-          <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-foreground/80">
+          <Badge variant="outline" className="text-[11px] px-1.5 py-0 text-foreground/80">
             {moodLabel}
           </Badge>
         )}
         {conf !== null && (
-          <Badge variant="outline" className={`text-[10px] px-1.5 py-0 tabular-nums ${confStyle}`}>
+          <Badge variant="outline" className={`text-[11px] px-1.5 py-0 tabular-nums ${confStyle}`}>
             {conf}%
           </Badge>
         )}
         {c.hasAudioPeak && c.reason !== 'audio_spike' && (
-          <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-cyan-300 border-cyan-500/40 bg-cyan-500/10 gap-0.5" title={t('hlAudioBoostBadge')}>
+          <Badge variant="outline" className="text-[11px] px-1.5 py-0 text-cyan-300 border-cyan-500/40 bg-cyan-500/10 gap-0.5" title={t('hlAudioBoostBadge')}>
             <Volume2 className="w-2.5 h-2.5" />
           </Badge>
         )}
@@ -656,7 +656,7 @@ function CandidateRow({
           </span>
         )}
         {c.summary.topKeywords && c.summary.topKeywords.length > 0 && (
-          <span className="inline-flex items-center gap-1 font-mono text-[10px]">
+          <span className="inline-flex items-center gap-1 font-mono text-[11px]">
             {c.summary.topKeywords.map((kw) => (
               <span key={kw} className="px-1.5 py-0.2 rounded bg-background/60 border border-border/70 text-foreground/80">
                 #{kw}

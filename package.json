@@ -30,17 +30,18 @@
     "check": "node check.js",
     "stream": "node get-stream.js",
     "record": "node record.js",
-    "web": "node server.js",
-    "start": "node server.js",
-    "app": "node launcher.js",
+    "web": "node --max-http-header-size=65536 server.js",
+    "start": "node --max-http-header-size=65536 server.js",
+    "app": "node --max-http-header-size=65536 launcher.js",
     "build": "npm --prefix client run build",
-    "build:start": "npm --prefix client run build && node server.js",
+    "build:start": "npm --prefix client run build && node --max-http-header-size=65536 server.js",
     "client:dev": "npm --prefix client run dev",
     "install:all": "npm install && npm --prefix client install",
     "package:portable": "node scripts/package-release.js",
     "package:all": "node scripts/package-release.js --target all",
     "package:checksums": "node scripts/package-release.js --generate-checksums release-dist/artifacts",
-    "test": "node --test test/*.test.js"
+    "setup:ytdlp": "node scripts/install-ytdlp.js",
+    "test": "node --test --test-concurrency=1 test/*.test.js"
   },
   "dependencies": {
     "compression": "^1.8.1",

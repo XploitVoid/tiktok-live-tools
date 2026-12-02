@@ -10,20 +10,23 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '.env'), quiet: true });
 if (!process.env.QUIET_LOGS) process.env.QUIET_LOGS = '1';
-const { normalizeUsername, fetchApiLive, buildSummary } = require('./lib/room');
+const { getProvider, parseChannelInput } = require('./lib/providers');
+const stealth = require('./lib/stealth');
 const { safeError } = require('./lib/utils');
 
 async function main() {
-  const username = normalizeUsername(process.argv[2]);
+  const { platform, username } = parseChannelInput(process.argv[2], 'tiktok');
   if (!username) {
-    console.error('Usage: node check.js <username>');
+    console.error('Usage: node check.js <channel_or_url>');
     process.exitCode = 2;
     return;
   }
 
   try {
-    const apiData = await fetchApiLive(username);
-    const summary = buildSummary(username, apiData /* no streams */);
+    stealth.assertStealthTransportAllowed(platform);
+    const provider = getProvider(platform);
+    const apiData = await provider.fetchLiveStatus(username);
+    const summary = provider.buildSummary(username, apiData /* no streams */);
     console.log(JSON.stringify(summary, null, 2));
     process.exitCode = summary.live ? 0 : 1;
   } catch (err) {

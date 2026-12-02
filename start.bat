@@ -8,7 +8,7 @@ echo === Starting Live Stream Recorder ===
 echo Open: http://localhost:3000
 echo Press Ctrl+C to stop
 echo.
-node server.js
+node --max-http-header-size=65536 server.js
 set "EXIT_CODE=%errorlevel%"
 if not "%EXIT_CODE%"=="0" (
     echo.

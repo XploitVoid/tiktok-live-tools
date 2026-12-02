@@ -20,6 +20,8 @@ interface HlsInstance {
   on: (event: string, handler: (...args: unknown[]) => void) => void
   startLoad: () => void
   recoverMediaError: () => void
+  levels?: { height?: number }[]
+  currentLevel?: number
 }
 
 interface HlsConstructor {

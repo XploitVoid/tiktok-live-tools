@@ -775,6 +775,13 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
     }
   }
 
+  const installYtdlpSrc = path.join(ROOT_DIR, 'scripts', 'install-ytdlp.js');
+  if (fs.existsSync(installYtdlpSrc)) {
+    const scriptsDstDir = path.join(stagingApp, 'scripts');
+    fs.mkdirSync(scriptsDstDir, { recursive: true });
+    fs.copyFileSync(installYtdlpSrc, path.join(scriptsDstDir, 'install-ytdlp.js'));
+  }
+
   const dirsToCopy = ['lib', 'routes', path.join('client', 'dist')];
   for (const rel of dirsToCopy) {
     const src = path.join(ROOT_DIR, rel);
@@ -808,7 +815,7 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
         'setlocal',
         'title TikTok LIVE Recorder',
         'cd /d "%~dp0app"',
-        '"%~dp0runtime\\node.exe" "%~dp0app\\launcher.js" %*',
+        '"%~dp0runtime\\node.exe" --max-http-header-size=65536 "%~dp0app\\launcher.js" %*',
         'if errorlevel 1 (',
         '  echo.',
         '  echo TikTok LIVE Recorder exited with an error.',
@@ -834,7 +841,7 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
       'set -euo pipefail',
       'DIR="$(cd "$(dirname "$0")" && pwd)"',
       'cd "$DIR/app"',
-      'exec "$DIR/runtime/bin/node" "$DIR/app/launcher.js" "$@"',
+      'exec "$DIR/runtime/bin/node" --max-http-header-size=65536 "$DIR/app/launcher.js" "$@"',
       '',
     ].join('\n');
     writeTextFile(path.join(stagingRoot, 'start.sh'), unixLauncher, { mode: 0o755 });

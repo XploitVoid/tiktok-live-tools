@@ -37,14 +37,3 @@ export function removeKeyword(word: string): void {
   const list = getKeywords().filter((k) => k !== w)
   try { localStorage.setItem(KEYWORDS_KEY, JSON.stringify(list)) } catch { /* ignore */ }
 }
-
-export function clearKeywords(): void {
-  try { localStorage.removeItem(KEYWORDS_KEY) } catch { /* ignore */ }
-}
-
-/** Check if text contains any keyword. Returns matched keywords. */
-export function findMatches(text: string, keywords: string[]): string[] {
-  if (!text || !keywords.length) return []
-  const lower = text.toLowerCase()
-  return keywords.filter((k) => !!k && lower.includes(k))
-}

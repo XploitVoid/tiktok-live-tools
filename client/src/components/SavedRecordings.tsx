@@ -1,20 +1,20 @@
 import { useState, useEffect, useCallback, useMemo, useRef, forwardRef, useImperativeHandle } from 'react'
-import { FolderOpen, RefreshCw, Trash2, Download, Play, MessageSquare, Sparkles, Scissors, Search, Music, FileArchive, Loader2, Lock, Unlock, Pencil, Check, X, Layers } from 'lucide-react'
+import { FolderOpen, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { EmptyState, ListRowSkeleton } from '@/components/ui/empty-state'
+import {
+  RecordingsToolbar,
+  type RecordingFilterMode,
+  type RecordingSortMode,
+} from '@/components/recordings/RecordingsToolbar'
+import { RecordingItemCard } from '@/components/recordings/RecordingItemCard'
 import { useI18n } from '@/lib/i18n'
-import { fmtBytes, fmtTimeSec, recordingFileUrl } from '@/lib/format'
-import { getRecordings, deleteRecording, extractRecordingAudio, compressRecording, updateRecordingMeta, mergeRecordings, searchChatAll, ApiError, type ChatSearchResult } from '@/lib/api'
+import { fmtBytes } from '@/lib/format'
+import { getRecordings, getSettings, deleteRecording, extractRecordingAudio, compressRecording, updateRecordingMeta, mergeRecordings, searchChatAll, ApiError, type ChatSearchResult } from '@/lib/api'
 import { useEventStream } from '@/lib/useEventStream'
-import type { RecordingFile } from '@/lib/types'
+import type { DiskStatus, RecordingFile } from '@/lib/types'
 import { toast } from 'sonner'
-import { Link } from 'react-router-dom'
-import { ConfirmButton } from '@/components/ConfirmButton'
-import { PlatformBadge } from '@/components/PlatformBadge'
 
 export interface SavedRecordingsRef {
   refresh: () => void
@@ -23,9 +23,11 @@ export interface SavedRecordingsRef {
 export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedRecordings(_props, ref) {
   const { t } = useI18n()
   const [files, setFiles] = useState<RecordingFile[]>([])
+  const [disk, setDisk] = useState<DiskStatus | null>(null)
+  const [loading, setLoading] = useState(true)
   const [query, setQuery] = useState('')
-  const [filterMode, setFilterMode] = useState<'all' | 'tiktok' | 'twitch' | 'youtube' | 'kick' | 'soop' | 'chat' | 'highlights' | 'protected'>('all')
-  const [sortMode, setSortMode] = useState<'newest' | 'largest' | 'longest'>('newest')
+  const [filterMode, setFilterMode] = useState<RecordingFilterMode>('all')
+  const [sortMode, setSortMode] = useState<RecordingSortMode>('newest')
   const [extractingKeys, setExtractingKeys] = useState<Set<string>>(() => new Set())
   const [compressingNames, setCompressingNames] = useState<Set<string>>(() => new Set())
   const [editingName, setEditingName] = useState<string | null>(null)
@@ -48,24 +50,37 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
     return () => { mountedRef.current = false }
   }, [])
 
+  const refreshDisk = useCallback(() => {
+    void getSettings()
+      .then((res) => {
+        if (mountedRef.current) setDisk(res.disk)
+      })
+      .catch(() => { /* ignore */ })
+  }, [])
+
   const refresh = useCallback(async () => {
+    refreshDisk()
     try {
       const data = await getRecordings()
       setFiles(data)
     } catch (e) {
       console.error('refreshFiles:', e)
+    } finally {
+      setLoading(false)
     }
-  }, [])
+  }, [refreshDisk])
 
   useImperativeHandle(ref, () => ({ refresh }), [refresh])
 
   useEffect(() => {
     let active = true
+    refreshDisk()
     getRecordings()
       .then((data) => { if (active) setFiles(data) })
       .catch((e) => console.error('refreshFiles:', e))
+      .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [])
+  }, [refreshDisk])
 
   const sseHandlers = useMemo(() => ({
     recordings: () => { void refresh() },
@@ -158,7 +173,11 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
     }
   }
 
-  const startEditMeta = (f: RecordingFile) => {
+  const handleToggleEdit = (f: RecordingFile) => {
+    if (editingName === f.name) {
+      setEditingName(null)
+      return
+    }
     setEditingName(f.name)
     setEditTitle(f.displayTitle || '')
     setEditNotes(f.notes || '')
@@ -271,10 +290,9 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
         if (!hay.includes(q)) return false
       }
       if (filterMode === 'tiktok' && (f.platform || 'tiktok') !== 'tiktok') return false
-      if (filterMode === 'twitch' && f.platform !== 'twitch') return false
-      if (filterMode === 'youtube' && f.platform !== 'youtube') return false
-      if (filterMode === 'kick' && f.platform !== 'kick') return false
-      if (filterMode === 'soop' && f.platform !== 'soop') return false
+      if (filterMode !== 'all' && filterMode !== 'tiktok' && filterMode !== 'chat' && filterMode !== 'highlights' && filterMode !== 'protected') {
+        if (f.platform !== filterMode) return false
+      }
       if (filterMode === 'chat' && !f.hasEvents) return false
       if (filterMode === 'highlights' && !(f.highlightCount && f.highlightCount > 0)) return false
       if (filterMode === 'protected' && !f.protected) return false
@@ -294,6 +312,15 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
     youtube: t('platformYouTube'),
     kick: t('platformKick'),
     soop: t('platformSoop'),
+    chzzk: t('platformChzzk'),
+    bilibili: t('platformBilibili'),
+    twitcast: t('platformTwitcast'),
+    rumble: t('platformRumble'),
+    '17live': t('platform17Live'),
+    younow: t('platformYouNow'),
+    mixch: t('platformMixch'),
+    rutube: t('platformRutube'),
+    ytdlp: t('platformYtDlp'),
     chat: t('fChat'),
     highlights: t('highlights'),
     protected: t('savedFilterProtected'),
@@ -307,341 +334,93 @@ export const SavedRecordings = forwardRef<SavedRecordingsRef>(function SavedReco
 
   return (
     <Card>
-      <CardContent className="pt-5 space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <h2 className="font-semibold flex items-center gap-2 text-foreground">
-            <FolderOpen className="w-4 h-4 text-indigo-400" />
-            {t('savedRec')}
-            <span className="text-xs text-muted-foreground font-normal">({visibleFiles.length})</span>
-          </h2>
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant={chatSearchOpen ? 'secondary' : 'outline'}
-              size="xs"
-              onClick={() => setChatSearchOpen((v) => !v)}
-            >
-              <MessageSquare className="w-3 h-3 mr-1" /> {t('chatSearchToggle')}
-            </Button>
-            {files.length >= 2 && (
-              <Button
-                variant={mergeMode ? 'secondary' : 'outline'}
-                size="xs"
-                onClick={() => mergeMode ? exitMergeMode() : setMergeMode(true)}
-                disabled={merging}
-              >
-                <Layers className="w-3 h-3 mr-1" /> {t('mergeMode')}
-              </Button>
-            )}
-            <Button variant="ghost" size="xs" onClick={refresh}>
-              <RefreshCw className="w-3 h-3 mr-1" /> {t('btnRefresh')}
-            </Button>
-          </div>
-        </div>
-
-        {chatSearchOpen && (
-          <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-2 text-xs">
-            <div className="flex items-center gap-1.5">
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <Input
-                  value={chatQuery}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    setChatQuery(v)
-                    if (v.trim().length >= 2) setChatSearchTooShort(false)
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void handleChatSearch()
-                  }}
-                  placeholder={t('chatSearchPlaceholder')}
-                  className="h-7 pl-8 text-xs"
-                />
-              </div>
-              <Button size="xs" onClick={() => void handleChatSearch()} disabled={chatSearching} className="h-7">
-                {chatSearching ? <Loader2 className="w-3 h-3 animate-spin mr-1" /> : <Search className="w-3 h-3 mr-1" />}
-                {t('chatSearchToggle')}
-              </Button>
-            </div>
-            {(chatSearchTooShort || (chatQuery.trim().length > 0 && chatQuery.trim().length < 2)) && (
-              <p className="text-[11px] text-muted-foreground">{t('chatSearchMinChars')}</p>
-            )}
-            {chatResults !== null && (
-              chatResults.length === 0 ? (
-                <p className="text-muted-foreground text-xs">{t('chatSearchEmpty')}</p>
-              ) : (
-                <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
-                  {chatResults.map((r, idx) => (
-                    <Link
-                      key={`${r.recording}:${r.ts}:${idx}`}
-                      to={`/replay?file=${encodeURIComponent(r.recording)}`}
-                      className="block rounded-md border border-border/60 bg-background/70 hover:bg-muted/80 px-2.5 py-1.5 transition-colors"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <span className="font-medium text-foreground truncate">{r.user || 'unknown'}</span>
-                        <div className="flex items-center gap-2 text-[10px] text-muted-foreground font-mono shrink-0">
-                          <span className="truncate max-w-[200px]">{r.recording}</span>
-                          {r.ts > 0 && <span>{new Date(r.ts).toLocaleString()}</span>}
-                        </div>
-                      </div>
-                      <p className="text-xs text-foreground/90 break-words mt-0.5">{r.comment}</p>
-                    </Link>
-                  ))}
-                </div>
-              )
-            )}
-          </div>
-        )}
-
-        {mergeMode && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-secondary/60 px-2.5 py-2 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              <Badge variant="secondary" className="font-mono text-[11px]">
-                {orderedSelectedFiles.length}
-              </Badge>
-              <label className="flex items-center gap-2 cursor-pointer select-none">
-                <Checkbox
-                  checked={deleteSources}
-                  onCheckedChange={(v) => setDeleteSources(!!v)}
-                  disabled={merging}
-                  className="w-3.5 h-3.5"
-                />
-                <span>{t('mergeDeleteOriginals')}</span>
-              </label>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Button
-                size="xs"
-                onClick={handleMerge}
-                disabled={merging || orderedSelectedFiles.length < 2}
-              >
-                {merging
-                  ? <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                  : <Layers className="w-3 h-3 mr-1" />}
-                {t('mergeSelected')} ({orderedSelectedFiles.length})
-              </Button>
-              <Button size="xs" variant="ghost" onClick={exitMergeMode} disabled={merging}>
-                {t('btnCancel')}
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* Search / Filter / Sort */}
-        {files.length > 0 && (
-          <div className="flex flex-wrap gap-2 items-center">
-            <div className="relative flex-1 min-w-[160px]">
-              <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t('savedSearchPlaceholder')}
-                className="h-7 pl-8 text-xs"
-              />
-            </div>
-            <Select items={filterItems} value={filterMode} onValueChange={(v) => v && setFilterMode(v as typeof filterMode)}>
-              <SelectTrigger className="w-[130px] h-7 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('savedFilterAll')}</SelectItem>
-                <SelectItem value="tiktok">{t('platformTikTok')}</SelectItem>
-                <SelectItem value="twitch">{t('platformTwitch')}</SelectItem>
-                <SelectItem value="youtube">{t('platformYouTube')}</SelectItem>
-                <SelectItem value="kick">{t('platformKick')}</SelectItem>
-                <SelectItem value="soop">{t('platformSoop')}</SelectItem>
-                <SelectItem value="chat">{t('fChat')}</SelectItem>
-                <SelectItem value="highlights">{t('highlights')}</SelectItem>
-                <SelectItem value="protected">{t('savedFilterProtected')}</SelectItem>
-              </SelectContent>
-            </Select>
-            <Select items={sortItems} value={sortMode} onValueChange={(v) => v && setSortMode(v as typeof sortMode)}>
-              <SelectTrigger className="w-[115px] h-7 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="newest">{t('savedSortNewest')}</SelectItem>
-                <SelectItem value="largest">{t('savedSortLargest')}</SelectItem>
-                <SelectItem value="longest">{t('savedSortLongest')}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        )}
+      <CardContent className="space-y-3">
+        <RecordingsToolbar
+          totalFiles={files.length}
+          visibleCount={visibleFiles.length}
+          disk={disk}
+          chatSearchOpen={chatSearchOpen}
+          onToggleChatSearch={() => setChatSearchOpen((v) => !v)}
+          mergeMode={mergeMode}
+          onToggleMergeMode={() => (mergeMode ? exitMergeMode() : setMergeMode(true))}
+          merging={merging}
+          onRefresh={() => void refresh()}
+          chatQuery={chatQuery}
+          setChatQuery={setChatQuery}
+          chatSearchTooShort={chatSearchTooShort}
+          setChatSearchTooShort={setChatSearchTooShort}
+          chatSearching={chatSearching}
+          chatResults={chatResults}
+          onChatSearch={() => void handleChatSearch()}
+          orderedSelectedCount={orderedSelectedFiles.length}
+          deleteSources={deleteSources}
+          setDeleteSources={setDeleteSources}
+          onMerge={() => void handleMerge()}
+          onExitMergeMode={exitMergeMode}
+          query={query}
+          setQuery={setQuery}
+          filterMode={filterMode}
+          setFilterMode={setFilterMode}
+          filterItems={filterItems}
+          sortMode={sortMode}
+          setSortMode={setSortMode}
+          sortItems={sortItems}
+        />
 
         <div className="space-y-1.5 text-sm">
-          {visibleFiles.length === 0 ? (
-            <p className="text-muted-foreground text-xs">{t('emptyList')}</p>
-          ) : (
-            visibleFiles.map((f) => {
-              const isAudioOnly = f.vcodec === null && f.durationSec != null
-              const isMp4 = f.name.toLowerCase().endsWith('.mp4')
-              const isSelected = selectedFiles.includes(f.name)
-              return (
-              <div key={f.name} className="bg-secondary rounded-lg px-2 py-1.5 space-y-1.5">
-                <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
-                  {mergeMode && (
-                    <Checkbox
-                      checked={isSelected}
-                      disabled={merging || !isMp4}
-                      onCheckedChange={() => toggleSelectFile(f.name)}
-                      aria-label={f.name}
-                      className="shrink-0"
-                    />
-                  )}
-                  {f.thumbUrl ? (
-                    <img
-                      src={f.thumbUrl}
-                      alt=""
-                      loading="lazy"
-                      className="w-12 h-7 rounded object-cover bg-black shrink-0 border border-border"
-                    />
-                  ) : (
-                    <div className="w-12 h-7 rounded bg-zinc-800/80 border border-border flex items-center justify-center text-[10px] text-muted-foreground shrink-0">
-                      {isAudioOnly ? t('savedAudioBadge') : 'MP4'}
-                    </div>
-                  )}
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs text-foreground/90 truncate font-medium">
-                      {f.displayTitle ? (
-                        <>
-                          <span>{f.displayTitle}</span>{' '}
-                          <span className="font-mono text-[10px] text-muted-foreground">({f.name})</span>
-                        </>
-                      ) : (
-                        <span className="font-mono">{f.name}</span>
-                      )}
-                    </div>
-                    {f.notes && (
-                      <div className="text-[10px] text-muted-foreground truncate">{f.notes}</div>
-                    )}
-                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                      {f.platform && f.platform !== 'tiktok' && <PlatformBadge platform={f.platform} />}
-                      {f.protected && (
-                        <Badge variant="secondary" className="text-[10px] px-1 py-0 bg-emerald-700/30 text-emerald-200 border-emerald-700/40">
-                          <Lock className="w-2.5 h-2.5 mr-0.5" /> {t('savedFilterProtected')}
-                        </Badge>
-                      )}
-                      {f.durationSec != null && (
-                        <span className="text-[10px] font-mono text-emerald-300/90">{fmtTimeSec(f.durationSec)}</span>
-                      )}
-                      {f.height != null && (
-                        <span className="text-[10px] text-muted-foreground">
-                          {f.height}p{f.fps && f.fps >= 50 ? f.fps : ''}
-                        </span>
-                      )}
-                      <span className="text-[10px] text-muted-foreground">{fmtBytes(f.sizeBytes)}</span>
-                      {f.hasEvents && (
-                        <Badge variant="secondary" className="text-[10px] px-1 py-0 bg-pink-700/30 text-pink-200 border-pink-700/40">
-                          <MessageSquare className="w-2.5 h-2.5 mr-0.5" /> {t('savedChatBadge')}
-                        </Badge>
-                      )}
-                      {!!f.highlightCount && f.highlightCount > 0 && (
-                        <Badge variant="secondary" className="text-[10px] px-1 py-0 bg-amber-700/30 text-amber-200 border-amber-700/40" title={`${f.highlightCount} ${t('savedHighlightsTooltip')}`}>
-                          <Sparkles className="w-2.5 h-2.5 mr-0.5" /> {f.highlightCount}
-                        </Badge>
-                      )}
-                      {!!f.clipCount && f.clipCount > 0 && (
-                        <Badge variant="secondary" className="text-[10px] px-1 py-0 bg-indigo-700/30 text-indigo-200 border-indigo-700/40" title={`${f.clipCount} ${t('savedClipsTooltip')}`}>
-                          <Scissors className="w-2.5 h-2.5 mr-0.5" /> {f.clipCount}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
+          {loading ? (
+            <ListRowSkeleton rows={3} />
+          ) : visibleFiles.length === 0 ? (
+            files.length === 0 ? (
+              <EmptyState
+                icon={FolderOpen}
+                title={t('savedEmptyTitle')}
+                description={t('savedEmptyDesc')}
+              />
+            ) : (
+              <EmptyState
+                icon={Search}
+                title={t('savedNoMatchTitle')}
+                action={
                   <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => handleToggleProtect(f)}
-                    title={f.protected ? t('savedUnprotect') : t('savedProtect')}
-                    className={f.protected ? 'text-emerald-400 hover:text-emerald-300' : 'text-muted-foreground hover:text-foreground'}
-                  >
-                    {f.protected ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => editingName === f.name ? setEditingName(null) : startEditMeta(f)}
-                    title={t('savedEditMeta')}
-                    className="text-muted-foreground hover:text-foreground"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </Button>
-                  <Link
-                    to={`/replay?file=${encodeURIComponent(f.name)}`}
-                    className="inline-flex items-center gap-1 text-xs px-2 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-md transition-colors"
-                  >
-                    <Play className="w-3 h-3" /> {t('btnReplay')}
-                  </Link>
-                  <Button
+                    type="button"
                     variant="outline"
                     size="xs"
-                    disabled={extractingKeys.has(`${f.name}:m4a`)}
-                    onClick={() => handleExtractAudio(f.name, 'm4a')}
-                    title={t('savedExtractAudio')}
-                    className="h-6 px-2 text-xs"
+                    onClick={() => {
+                      setQuery('')
+                      setFilterMode('all')
+                    }}
                   >
-                    {extractingKeys.has(`${f.name}:m4a`)
-                      ? <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                      : <Music className="w-3 h-3 mr-1" />}
-                    M4A
+                    {t('clearFilters')}
                   </Button>
-                  {!isAudioOnly && !/_(balanced|compact)\.mp4$/i.test(f.name) && (
-                    <Button
-                      variant="outline"
-                      size="xs"
-                      disabled={compressingNames.has(f.name)}
-                      onClick={() => handleCompress(f.name)}
-                      title={t('savedCompress')}
-                      className="h-6 px-2 text-xs"
-                    >
-                      {compressingNames.has(f.name)
-                        ? <Loader2 className="w-3 h-3 animate-spin mr-1" />
-                        : <FileArchive className="w-3 h-3 mr-1" />}
-                      720p
-                    </Button>
-                  )}
-                  <a
-                    href={recordingFileUrl(f.name)}
-                    download
-                    className="inline-flex items-center gap-1 text-xs px-2 py-1 bg-secondary hover:bg-muted border border-border text-foreground/80 rounded-md transition-colors"
-                  >
-                    <Download className="w-3 h-3" /> {t('btnDownload')}
-                  </a>
-                  <ConfirmButton
-                    onConfirm={() => handleDelete(f.name)}
-                    confirmLabel={t('confirm')}
-                    cancelLabel={t('cancel')}
-                    title={t('savedDelete')}
-                    variant="ghost"
-                    size="icon-xs"
-                    className="text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </ConfirmButton>
-                </div>
-                {editingName === f.name && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border/50">
-                    <Input
-                      value={editTitle}
-                      onChange={(e) => setEditTitle(e.target.value)}
-                      placeholder={t('savedTitlePlaceholder')}
-                      className="h-7 text-xs flex-1 min-w-[140px]"
-                    />
-                    <Input
-                      value={editNotes}
-                      onChange={(e) => setEditNotes(e.target.value)}
-                      placeholder={t('savedNotesPlaceholder')}
-                      className="h-7 text-xs flex-1 min-w-[160px]"
-                    />
-                    <Button size="xs" onClick={() => saveEditMeta(f.name)} className="h-7 px-2">
-                      <Check className="w-3 h-3 mr-1" /> {t('btnSave')}
-                    </Button>
-                    <Button size="xs" variant="ghost" onClick={() => setEditingName(null)} className="h-7 px-2">
-                      <X className="w-3 h-3" />
-                    </Button>
-                  </div>
-                )}
-              </div>
-              )
-            })
+                }
+              />
+            )
+          ) : (
+            visibleFiles.map((f) => (
+              <RecordingItemCard
+                key={f.name}
+                file={f}
+                mergeMode={mergeMode}
+                merging={merging}
+                isSelected={selectedFiles.includes(f.name)}
+                isExtractingAudio={extractingKeys.has(`${f.name}:m4a`)}
+                isCompressing={compressingNames.has(f.name)}
+                isEditing={editingName === f.name}
+                editTitle={editTitle}
+                setEditTitle={setEditTitle}
+                editNotes={editNotes}
+                setEditNotes={setEditNotes}
+                onToggleSelect={toggleSelectFile}
+                onToggleEdit={handleToggleEdit}
+                onCancelEdit={() => setEditingName(null)}
+                onSaveEdit={(name) => void saveEditMeta(name)}
+                onToggleProtect={(file) => void handleToggleProtect(file)}
+                onExtractAudio={(name, fmt) => void handleExtractAudio(name, fmt)}
+                onCompress={(name) => void handleCompress(name)}
+                onDelete={(name) => void handleDelete(name)}
+              />
+            ))
           )}
         </div>
       </CardContent>

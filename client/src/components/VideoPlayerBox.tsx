@@ -16,14 +16,27 @@ interface VideoPlayerBoxProps {
   src?: string
   showPip?: boolean
   overlay?: React.ReactNode
+  subtitleSrc?: string | null
+  subtitleLabel?: string
 }
 
-export function VideoPlayerBox({ videoRef, muted = false, src, showPip = true, overlay }: VideoPlayerBoxProps) {
+export function VideoPlayerBox({ videoRef, muted = false, src, showPip = true, overlay, subtitleSrc, subtitleLabel }: VideoPlayerBoxProps) {
   const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [fitMode, setFitMode] = useState<'contain' | 'cover' | 'fill'>('contain')
   const [showOverlay, setShowOverlay] = useState(true)
+  const appliedInitialMuteRef = useRef(false)
+
+  useEffect(() => {
+    const v = videoRef.current
+    if (!v || appliedInitialMuteRef.current) return
+    appliedInitialMuteRef.current = true
+    if (muted) {
+      v.defaultMuted = true
+      v.muted = true
+    }
+  }, [muted, videoRef])
   const pipSupported =
     typeof document !== 'undefined' &&
     Boolean(document.pictureInPictureEnabled) &&
@@ -107,7 +120,6 @@ export function VideoPlayerBox({ videoRef, muted = false, src, showPip = true, o
       <video
         ref={videoRef}
         controls
-        muted={muted}
         playsInline
         src={src}
         style={{ objectFit: isFullscreen ? fitMode : 'contain' }}
@@ -116,7 +128,11 @@ export function VideoPlayerBox({ videoRef, muted = false, src, showPip = true, o
             ? 'w-full h-full bg-black'
             : 'w-full aspect-video bg-black rounded-lg fullscreen:w-full fullscreen:h-full fullscreen:aspect-auto fullscreen:rounded-none'
         }
-      />
+      >
+        {subtitleSrc && (
+          <track kind="subtitles" src={subtitleSrc} label={subtitleLabel || 'Live Captions'} />
+        )}
+      </video>
 
       <div
         className={`absolute top-2 right-2 z-10 flex items-center gap-1 transition-opacity ${

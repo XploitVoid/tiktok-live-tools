@@ -1,10 +1,11 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { RefreshCw, Tv, AlertTriangle } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Header } from '@/components/Header'
+import { AppShell } from '@/components/AppShell'
+import { EmptyState, GridTileSkeleton } from '@/components/ui/empty-state'
 import { GridTile, hasPlayableGridStream } from '@/components/GridTile'
 import { useI18n } from '@/lib/i18n'
 import { usePoll } from '@/lib/usePoll'
@@ -65,15 +66,15 @@ const GRID_COLS: Record<number, string> = {
   const playableStreams = streams.filter((entry) => hasPlayableGridStream(entry, quality, false))
 
   return (
-    <div className="max-w-[1600px] mx-auto p-4 md:p-6 space-y-4">
-      <Header />
+    <AppShell width="fluid" showFooter pageTitle={t('navGrid')}>
+      <h1 className="sr-only">{t('navGrid')}</h1>
 
       {/* Toolbar */}
       <div className="flex items-center gap-2 flex-wrap text-xs">
         <div className="flex h-6 items-center gap-1.5 bg-secondary rounded-[min(var(--radius-md),10px)] px-2 py-0 border border-border">
           <span className="text-muted-foreground uppercase tracking-wider font-medium">{t('qualityLabel')}</span>
           <Select items={{ ld: 'ld (360p)', hd: 'hd (720p)' }} value={quality} onValueChange={(v) => v && setQuality(v)}>
-            <SelectTrigger size="sm" className="w-auto min-w-[78px] !h-5 text-xs border-0 bg-transparent hover:bg-background/50 rounded-md shadow-none px-1.5">
+            <SelectTrigger size="sm" className="w-auto min-w-[78px] !h-5 text-xs border-0 bg-transparent dark:bg-transparent hover:bg-background/50 dark:hover:bg-background/50 rounded-md shadow-none px-1.5">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -86,7 +87,7 @@ const GRID_COLS: Record<number, string> = {
         <div className="flex h-6 items-center gap-1.5 bg-secondary rounded-[min(var(--radius-md),10px)] px-2 py-0 border border-border">
           <span className="text-muted-foreground uppercase tracking-wider font-medium">{t('colsLabel')}</span>
           <Select items={{ '1': '1', '2': '2', '3': '3', '4': '4', '5': '5' }} value={String(cols)} onValueChange={(v) => setCols(Number(v))}>
-            <SelectTrigger size="sm" className="w-[42px] !h-5 text-xs border-0 bg-transparent hover:bg-background/50 rounded-md shadow-none px-1.5">
+            <SelectTrigger size="sm" className="w-[42px] !h-5 text-xs border-0 bg-transparent dark:bg-transparent hover:bg-background/50 dark:hover:bg-background/50 rounded-md shadow-none px-1.5">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -126,21 +127,18 @@ const GRID_COLS: Record<number, string> = {
       {/* Grid */}
       <div className={`grid gap-4 auto-rows-fr ${GRID_COLS[cols] || GRID_COLS[2]}`}>
         {loading ? (
-          <div className="col-span-full text-center py-20 rounded-xl border border-dashed border-border">
-            <Tv className="w-10 h-10 mx-auto mb-3 opacity-40 text-muted-foreground" />
-            <p className="text-muted-foreground text-sm">{t('loading')}</p>
-          </div>
+          <GridTileSkeleton count={cols} />
         ) : playableStreams.length === 0 ? (
-          <div className="col-span-full text-center py-20 rounded-xl border border-dashed border-border space-y-3">
-            <Tv className="w-10 h-10 mx-auto opacity-40 text-muted-foreground" />
-            <p className="text-muted-foreground text-sm">{t('noOneLive')}</p>
-            <Link
-              to="/"
-              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-md bg-secondary hover:bg-muted border border-border transition-colors"
-            >
-              {t('gridOpenHome')}
-            </Link>
-          </div>
+          <EmptyState
+            icon={Tv}
+            title={t('noOneLive')}
+            action={
+              <Link to="/" className={buttonVariants({ variant: 'secondary', size: 'xs' })}>
+                {t('gridOpenHome')}
+              </Link>
+            }
+            className="col-span-full py-16"
+          />
         ) : (
           <>
             {playableStreams.slice(0, maxTiles).map((entry) => (
@@ -164,10 +162,6 @@ const GRID_COLS: Record<number, string> = {
           </>
         )}
       </div>
-
-      <footer className="text-center text-xs text-muted-foreground pt-2">
-        {t('footerText')}
-      </footer>
-    </div>
+    </AppShell>
   )
 }

@@ -2,8 +2,11 @@
 
 const { Router } = require('express');
 const accounts = require('../lib/accounts');
+const stealth = require('../lib/stealth');
+const { sanitizeYtDlpExtractorArgs } = require('../lib/settings');
+const { sanitizeVideoPassword } = require('../lib/ytdlp-runtime');
 const { getProvider, parseChannelInput } = require('../lib/providers');
-const { safeError } = require('../lib/utils');
+const { safeError, registerSummaryStreamUrls } = require('../lib/utils');
 
 const router = Router();
 
@@ -15,15 +18,22 @@ router.get('/api/check', async (req, res) => {
     platform,
   );
   if (!auth.ok) return res.status(400).json({ error: auth.error });
+  const videoPassword = sanitizeVideoPassword(req.get('x-video-password'));
+  const extractorArgs = sanitizeYtDlpExtractorArgs(req.query.extractorArgs);
   try {
+    stealth.assertStealthTransportAllowed(platform, { accountId: auth.accountId, forceAnon: auth.forceAnon });
     const provider = getProvider(platform);
     const apiData = await provider.fetchLiveStatus(username, {
       accountId: auth.accountId,
       forceAnon: auth.forceAnon,
+      videoPassword,
+      extractorArgs,
     });
-    res.json(provider.buildSummary(username, apiData));
+    const summary = provider.buildSummary(username, apiData);
+    registerSummaryStreamUrls(summary);
+    res.json(summary);
   } catch (e) {
-    res.status(500).json({ error: safeError(e) });
+    res.status(e?.code === 'STEALTH_PROXY_REQUIRED' ? 403 : 500).json({ error: safeError(e), ...(e?.code ? { code: e.code } : {}) });
   }
 });
 
@@ -35,17 +45,23 @@ router.get('/api/stream', async (req, res) => {
     platform,
   );
   if (!auth.ok) return res.status(400).json({ error: auth.error });
+  const videoPassword = sanitizeVideoPassword(req.get('x-video-password'));
+  const extractorArgs = sanitizeYtDlpExtractorArgs(req.query.extractorArgs);
   try {
+    stealth.assertStealthTransportAllowed(platform, { accountId: auth.accountId, forceAnon: auth.forceAnon });
     const provider = getProvider(platform);
     const apiData = await provider.fetchLiveStatus(username, {
       accountId: auth.accountId,
       forceAnon: auth.forceAnon,
+      videoPassword,
+      extractorArgs,
     });
     if (!provider.isLive(apiData)) {
       return res.status(404).json({ ...provider.buildSummary(username, apiData), error: 'not live' });
     }
     const streams = provider.extractStreamUrls(apiData);
     const summary = provider.buildSummary(username, apiData, streams);
+    registerSummaryStreamUrls(summary);
     summary.streamsAvailable = provider.hasStreamUrls(streams);
     if (!summary.streamsAvailable) {
       if (platform === 'tiktok') {
@@ -58,7 +74,7 @@ router.get('/api/stream', async (req, res) => {
     }
     res.json(summary);
   } catch (e) {
-    res.status(500).json({ error: safeError(e) });
+    res.status(e?.code === 'STEALTH_PROXY_REQUIRED' ? 403 : 500).json({ error: safeError(e), ...(e?.code ? { code: e.code } : {}) });
   }
 });
 

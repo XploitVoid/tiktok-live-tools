@@ -4,11 +4,11 @@ const { Router } = require('express');
 const fs = require('fs');
 const path = require('path');
 const accounts = require('../lib/accounts');
+const stealth = require('../lib/stealth');
 const { parseChannelInput, derivePlatformFromFilename, stripPlatformPrefix } = require('../lib/providers');
-const { safeError, sanitizeQuality, sanitizeAudioBitrate, resolveRecordingPath, readEvents, parseStartTimeFromName } = require('../lib/utils');
+const { safeError, sanitizeQuality, sanitizeAudioBitrate, resolveRecordingPath, readEvents, parseStartTimeFromName, buildSubtitlesFromEvents } = require('../lib/utils');
 const db = require('../lib/db');
 const {
-  RECORDINGS_DIR,
   recorderEvents,
   startRecording,
   stopJob,
@@ -17,6 +17,8 @@ const {
   activeFilePaths,
 } = require('../lib/recorder');
 const {
+  getRecordingsDir,
+  getClipsDir,
   listRecordingFiles,
   deleteRecordingBundle,
   readMeta,
@@ -41,6 +43,11 @@ router.post('/api/record/start', async (req, res) => {
   const audioBitrate = req.body?.audioBitrate !== undefined
     ? sanitizeAudioBitrate(req.body.audioBitrate, null)
     : undefined;
+  const liveFromStart = req.body?.liveFromStart !== undefined ? !!req.body.liveFromStart : undefined;
+  const downloadSubtitles = req.body?.downloadSubtitles !== undefined ? !!req.body.downloadSubtitles : undefined;
+  const downloadLiveChat = req.body?.downloadLiveChat !== undefined ? !!req.body.downloadLiveChat : undefined;
+  const videoPassword = typeof req.body?.videoPassword === 'string' ? req.body.videoPassword : '';
+  const extractorArgs = typeof req.body?.extractorArgs === 'string' ? req.body.extractorArgs : '';
   if (!username) return res.status(400).json({ error: 'missing username' });
   const auth = accounts.resolveRequestAuthOptions(
     { accountId: req.body?.accountId, anon: req.body?.anon, forceAnon: req.body?.forceAnon },
@@ -48,6 +55,7 @@ router.post('/api/record/start', async (req, res) => {
   );
   if (!auth.ok) return res.status(400).json({ error: auth.error });
   try {
+    stealth.assertStealthTransportAllowed(platform, { accountId: auth.accountId, forceAnon: auth.forceAnon });
     const result = await startRecording(username, quality, {
       platform,
       audioOnly,
@@ -55,16 +63,22 @@ router.post('/api/record/start', async (req, res) => {
       recordChat,
       accountId: auth.accountId,
       forceAnon: auth.forceAnon,
+      liveFromStart,
+      downloadSubtitles,
+      downloadLiveChat,
+      videoPassword,
+      extractorArgs,
     });
     invalidateRecordingsCache();
     console.log(`[audit] record start: [${platform}] @${username} q=${quality || 'auto'} ao=${audioOnly} abr=${audioBitrate ?? 'default'} -> ${result.file}`);
     res.json(result);
   } catch (e) {
     const status =
+      e.code === 'STEALTH_PROXY_REQUIRED' ? 403 :
       e.code === 'NOT_LIVE' ? 409 :
       e.code === 'LIMIT' ? 429 :
       e.code === 'DISK_FULL' ? 507 :
-      e.code === 'NO_FFMPEG' ? 503 : 500;
+      (e.code === 'NO_FFMPEG' || e.code === 'NO_YTDLP' || e.code === 'STORAGE_UNAVAILABLE') ? 503 : 500;
     res.status(status).json({ error: safeError(e), code: e.code });
   }
 });
@@ -97,6 +111,8 @@ router.post('/api/record/live-clip', async (req, res) => {
     const status =
       e.code === 'NOT_FOUND' ? 404 :
       (e.code === 'JOB_EXITED' || e.code === 'TOO_SHORT') ? 409 :
+      e.code === 'DISK_FULL' ? 507 :
+      e.code === 'BUSY' ? 429 :
       e.code === 'NO_FFMPEG' ? 503 : 500;
     res.status(status).json({ error: safeError(e), code: e.code });
   }
@@ -124,15 +140,16 @@ router.get('/api/recordings', (_req, res) => {
     return res.json(recordingsCache.data);
   }
   try {
+    const recordingsDir = getRecordingsDir();
     // Cache the highlights sidecar dir listing so we don't readdir for every mp4.
-    const clipsDir = path.join(RECORDINGS_DIR, 'highlights');
+    const clipsDir = getClipsDir();
     let clipFiles = [];
     try { clipFiles = fs.readdirSync(clipsDir); } catch {}
     const activeFiles = activeFilePaths();
 
     const files = listRecordingFiles()
       .map((f) => {
-        const resolved = resolveRecordingPath(RECORDINGS_DIR, f, '.mp4');
+        const resolved = resolveRecordingPath(recordingsDir, f, '.mp4');
         if (!resolved) return null;
         const fullPath = resolved.full;
         let st;
@@ -192,7 +209,7 @@ router.get('/api/recordings', (_req, res) => {
 });
 
 router.get('/api/recordings/:name', (req, res) => {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, req.params.name, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   const { name, full, folder, fileName } = resolved;
 
@@ -222,19 +239,57 @@ router.get('/api/recordings/:name', (req, res) => {
   }
 
   // Derive username & platform from metadata, creator subfolder, or filename
-  const userMatch = fileName.match(/^(?:(?:twitch|youtube|kick|soop)_)?(.+?)_\d{4}(?:-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}|\d{4}_\d{6})/);
+  const userMatch = stripPlatformPrefix(fileName).match(/^(.+?)_\d{4}(?:-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}|\d{4}_\d{6})/);
   const platform = derivePlatformFromFilename(name, meta, folder);
   const username = meta?.username || (folder ? stripPlatformPrefix(folder) : null) || (userMatch ? userMatch[1] : null);
 
+  const hasCaptions = events.some((ev) => ev.type === 'caption' && typeof ev.text === 'string' && ev.text.trim().length > 0);
+
   res.json({
     name, platform, username, sizeBytes: st.size, startMs, mtimeMs: st.mtimeMs,
-    eventsExists, eventCount: events.length, events,
+    eventsExists, hasCaptions, eventCount: events.length, events,
     protected: !!meta?.protected,
     displayTitle: meta?.displayTitle ?? null,
     notes: meta?.notes ?? '',
     spriteUrl: meta?.spriteUrl ?? null,
     spriteMeta: meta?.spriteMeta ?? null,
   });
+});
+
+router.get('/api/recordings/:name/subtitles', (req, res) => {
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
+  if (!resolved) return res.status(400).json({ error: 'bad name' });
+  const { name, full } = resolved;
+  if (!fs.existsSync(full)) return res.status(404).json({ error: 'not found' });
+
+  const eventsFile = full.replace(/\.mp4$/i, '.events.jsonl');
+  if (!fs.existsSync(eventsFile)) return res.status(404).json({ error: 'no captions available' });
+
+  const format = String(req.query.format || 'vtt').toLowerCase() === 'srt' ? 'srt' : 'vtt';
+  const meta = readMeta(name);
+  const rawStartedAt = meta?.startedAt;
+  const metaStartMs =
+    rawStartedAt != null && rawStartedAt !== '' && Number.isFinite(Number(rawStartedAt)) && Number(rawStartedAt) > 0
+      ? Number(rawStartedAt)
+      : null;
+  const startMs = parseStartTimeFromName(name) || metaStartMs;
+
+  let rawEvents;
+  try {
+    rawEvents = readEvents(eventsFile, { sort: true });
+  } catch (e) {
+    return res.status(500).json({ error: safeError(e) });
+  }
+
+  const { content, count } = buildSubtitlesFromEvents(rawEvents, startMs, format);
+  if (count === 0) return res.status(404).json({ error: 'no captions available' });
+
+  res.setHeader('Content-Type', format === 'srt' ? 'application/x-subrip; charset=utf-8' : 'text/vtt; charset=utf-8');
+  if (req.query.download === '1') {
+    const safeBase = path.basename(name, '.mp4').replace(/[^\w.-]+/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeBase}.${format}"`);
+  }
+  res.send(content);
 });
 
 router.post('/api/recordings/merge', async (req, res) => {
@@ -269,7 +324,7 @@ router.post('/api/recordings/merge', async (req, res) => {
 });
 
 router.patch('/api/recordings/:name', (req, res) => {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, req.params.name, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   try {
     const updated = updateRecordingMeta(resolved.name, {
@@ -287,7 +342,7 @@ router.patch('/api/recordings/:name', (req, res) => {
 });
 
 router.post('/api/recordings/:name/audio', async (req, res) => {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, req.params.name, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   if (activeFilePaths().has(resolved.full)) {
     return res.status(409).json({ error: 'recording is active' });
@@ -304,7 +359,7 @@ router.post('/api/recordings/:name/audio', async (req, res) => {
 });
 
 router.post('/api/recordings/:name/compress', async (req, res) => {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, req.params.name, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   if (activeFilePaths().has(resolved.full)) {
     return res.status(409).json({ error: 'recording is active' });
@@ -328,7 +383,7 @@ router.post('/api/recordings/:name/compress', async (req, res) => {
 });
 
 router.delete('/api/recordings/:name', (req, res) => {
-  const resolved = resolveRecordingPath(RECORDINGS_DIR, req.params.name, '.mp4');
+  const resolved = resolveRecordingPath(getRecordingsDir(), req.params.name, '.mp4');
   if (!resolved) return res.status(400).json({ error: 'bad name' });
   if (activeFilePaths().has(resolved.full)) {
     return res.status(409).json({ error: 'recording is active' });

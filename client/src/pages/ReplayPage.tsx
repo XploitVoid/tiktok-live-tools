@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { useSearchParams, Link } from 'react-router-dom'
-import { MessageSquare, Play, AlertTriangle, ArrowLeft, Headphones, Video, Loader2 } from 'lucide-react'
+import { MessageSquare, Play, AlertTriangle, ArrowLeft, Headphones, Video, Loader2, Captions } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Button } from '@/components/ui/button'
-import { Header } from '@/components/Header'
+import { AppShell } from '@/components/AppShell'
 import { HighlightsPanel } from '@/components/HighlightsPanel'
 import { LeaderboardPanel } from '@/components/LeaderboardPanel'
 import { GiftEconomyPanel } from '@/components/GiftEconomyPanel'
@@ -30,10 +30,9 @@ export function ReplayPage() {
 
   if (!file || !validUrl) {
     return (
-      <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-4">
-        <Header />
+      <AppShell width="wide" pageTitle={t('btnReplay')}>
         <Card className="border-border/80">
-          <CardContent className="pt-6 pb-6 flex flex-col items-start gap-3">
+          <CardContent className="py-2 flex flex-col items-start gap-3">
             <div className="flex items-center gap-2 text-destructive font-medium text-sm">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{t('replayNotFound')}</span>
@@ -47,7 +46,7 @@ export function ReplayPage() {
             </Link>
           </CardContent>
         </Card>
-      </div>
+      </AppShell>
     )
   }
 
@@ -65,6 +64,7 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
     startMs?: number
     eventCount?: number
     eventsExists: boolean
+    hasCaptions?: boolean
     sizeBytes?: number
   } | null>(null)
   const [hasEvents, setHasEvents] = useState(false)
@@ -151,13 +151,32 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
           startMs: data.startMs,
           eventCount: data.eventCount,
           eventsExists: !!data.eventsExists,
+          hasCaptions: !!data.hasCaptions,
           sizeBytes: data.sizeBytes,
         })
         setHasEvents(!!data.eventsExists)
-        const sorted = (data.events || [])
-          .filter(e => e.t == null || e.t >= 0)
+        const rawEvents = data.events || []
+        let firstTs: number | null = null
+        let maxId = 0
+        for (const ev of rawEvents) {
+          if (typeof ev.ts === 'number' && Number.isFinite(ev.ts)) {
+            if (firstTs === null || ev.ts < firstTs) firstTs = ev.ts
+          }
+          if (typeof ev.id === 'number' && Number.isFinite(ev.id) && ev.id > maxId) {
+            maxId = ev.id
+          }
+        }
+        const normalized = rawEvents
+          .map((e) => {
+            const withId = (typeof e.id === 'number' && Number.isFinite(e.id)) ? e : { ...e, id: ++maxId }
+            if (withId.t == null && firstTs !== null && typeof withId.ts === 'number' && Number.isFinite(withId.ts)) {
+              return { ...withId, t: Math.max(0, (withId.ts - firstTs) / 1000) }
+            }
+            return withId
+          })
+          .filter(e => e.t != null && e.t >= 0)
           .sort((a, b) => (a.t ?? 0) - (b.t ?? 0))
-        setEvents(sorted)
+        setEvents(normalized)
       } catch (e) {
         if (!active) return
         setLoadError(e instanceof Error ? e.message : '__load_fail__')
@@ -174,6 +193,32 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
   }, [shown, autoScroll])
 
   const hasReplayMeta = Boolean(replayMeta)
+
+  const replayDeleted = useMemo(() => {
+    const msgIds = new Set<string>()
+    const userIds = new Set<string>()
+    const lastShownT = shown.length > 0 ? (shown[shown.length - 1].t ?? 0) : 0
+    const maxT = Math.max(currentTime, lastShownT)
+    for (const ev of events) {
+      if (ev.type !== 'imDelete') continue
+      if (ev.t != null && ev.t > maxT + 0.01) break
+      if (Array.isArray(ev.msgIds)) {
+        for (const id of ev.msgIds) msgIds.add(id)
+      }
+      if (Array.isArray(ev.userIds)) {
+        for (const uid of ev.userIds) userIds.add(uid)
+      }
+    }
+    return { msgIds, userIds }
+  }, [events, currentTime, shown])
+
+  const isReplayEventDeleted = useCallback((ev: ReplayEvent) => {
+    if (ev.type !== 'chat') return false
+    return Boolean(
+      (ev.msgId && replayDeleted.msgIds.has(ev.msgId)) ||
+      (ev.user?.userId && replayDeleted.userIds.has(ev.user.userId)),
+    )
+  }, [replayDeleted])
 
   useEffect(() => {
     const media = (audioMode ? audioRef.current : videoRef.current) as HTMLMediaElement | null
@@ -390,10 +435,9 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
 
   if (loadError) {
     return (
-      <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-4">
-        <Header />
+      <AppShell width="wide" pageTitle={t('btnReplay')}>
         <Card className="border-border/80">
-          <CardContent className="pt-6 pb-6 flex flex-col items-start gap-3">
+          <CardContent className="py-2 flex flex-col items-start gap-3">
             <div className="flex items-center gap-2 text-destructive font-medium text-sm">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{loadError === '__load_fail__' ? t('replayLoadFail') : loadError}</span>
@@ -407,37 +451,58 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
             </Link>
           </CardContent>
         </Card>
-      </div>
+      </AppShell>
     )
   }
 
   return (
-    <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-4">
-      <Header />
+    <AppShell width="wide" showFooter pageTitle={file}>
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <p className="text-xs text-muted-foreground truncate">{file}</p>
-        <Button
-          variant={audioMode ? 'default' : 'outline'}
-          size="xs"
-          onClick={toggleAudioMode}
-          disabled={loadingAudio}
-          className="cursor-pointer gap-1.5"
-        >
-          {loadingAudio ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : audioMode ? (
-            <Video className="w-3.5 h-3.5" />
-          ) : (
-            <Headphones className="w-3.5 h-3.5" />
+        <h1 className="text-xs font-mono text-muted-foreground truncate">{file}</h1>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {replayMeta?.hasCaptions && (
+            <>
+              <a
+                href={`/api/recordings/${encodeURIComponent(file)}/subtitles?format=srt&download=1`}
+                download
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-border bg-secondary/60 hover:bg-accent text-xs text-foreground transition-colors"
+              >
+                <Captions className="w-3.5 h-3.5 text-primary" />
+                <span>{t('replayDownloadSrt')}</span>
+              </a>
+              <a
+                href={`/api/recordings/${encodeURIComponent(file)}/subtitles?format=vtt&download=1`}
+                download
+                className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-border bg-secondary/60 hover:bg-accent text-xs text-foreground transition-colors"
+              >
+                <Captions className="w-3.5 h-3.5 text-muted-foreground" />
+                <span>{t('replayDownloadVtt')}</span>
+              </a>
+            </>
           )}
-          <span>{audioMode ? t('replayModeVideo') : t('replayModeAudio')}</span>
-        </Button>
+          <Button
+            variant={audioMode ? 'default' : 'outline'}
+            size="xs"
+            onClick={toggleAudioMode}
+            disabled={loadingAudio}
+            className="cursor-pointer gap-1.5"
+          >
+            {loadingAudio ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : audioMode ? (
+              <Video className="w-3.5 h-3.5" />
+            ) : (
+              <Headphones className="w-3.5 h-3.5" />
+            )}
+            <span>{audioMode ? t('replayModeVideo') : t('replayModeAudio')}</span>
+          </Button>
+        </div>
       </div>
 
       <div className="grid md:grid-cols-3 gap-4 md:items-stretch">
         {/* Video or Background Audio */}
         <Card ref={videoCardRef} className="md:col-span-2">
-          <CardContent className="pt-4">
+          <CardContent>
             {audioMode && audioUrl ? (
               <div className="rounded-lg border border-border bg-secondary/50 p-4 space-y-3">
                 <div className="flex items-center gap-2 text-sm font-medium text-foreground">
@@ -456,6 +521,8 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
               <VideoPlayerBox
                 videoRef={videoRef}
                 src={videoSrc}
+                subtitleSrc={replayMeta.hasCaptions ? `/api/recordings/${encodeURIComponent(file)}/subtitles?format=vtt` : null}
+                subtitleLabel={t('replaySubtitlesTrack')}
                 overlay={shown.length > 0 ? (
                   <>
                     {shown.slice(-6).map((ev) => (
@@ -464,6 +531,7 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
                         event={ev}
                         timeText={fmtTimeSec(ev.t ?? 0)}
                         keywords={keywords}
+                        deleted={isReplayEventDeleted(ev)}
                       />
                     ))}
                   </>
@@ -493,7 +561,7 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
               : undefined
           }
         >
-          <CardContent className="pt-4 flex-1 min-h-0 flex flex-col">
+          <CardContent className="flex-1 min-h-0 flex flex-col">
             <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
               <h2 className="font-semibold text-sm flex items-center gap-2 text-foreground">
                 <MessageSquare className="w-4 h-4 text-muted-foreground" />
@@ -519,7 +587,7 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
               </div>
             </div>
 
-            <div ref={feedRef} className="flex-1 min-h-0 bg-secondary/50 border border-border rounded-lg p-2 overflow-y-auto text-xs space-y-1">
+            <div ref={feedRef} role="log" aria-live="polite" className="chat-feed flex-1 min-h-0 bg-secondary/50 border border-border rounded-lg p-2 overflow-y-auto text-xs space-y-1">
               {shown.length === 0 ? (
                 <p className="text-muted-foreground inline-flex items-center gap-1.5">
                   <Play className="w-3 h-3" /> {t('replayPressPlaySync')}
@@ -531,13 +599,14 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
                     event={ev}
                     timeText={fmtTimeSec(ev.t ?? 0)}
                     keywords={keywords}
+                    deleted={isReplayEventDeleted(ev)}
                   />
                 ))
               )}
             </div>
 
             <div className="text-xs text-muted-foreground mt-2 px-1 flex justify-between items-center">
-              <span className="font-mono">{shown.length} / {events.length}</span>
+              <span className="font-mono tabular-nums">{shown.length} / {events.length}</span>
               <Button
                 variant="ghost"
                 size="xs"
@@ -567,10 +636,6 @@ function ReplayContent({ file, videoSrc }: { file: string; videoSrc: string }) {
       <WordCloudPanel recording={file} hasEvents={hasEvents} />
 
       <BookmarksPanel recording={file} currentTime={currentTime} onJump={jumpTo} />
-
-      <footer className="text-center text-xs text-muted-foreground pt-4 border-t border-border/50">
-        {t('footerText')}
-      </footer>
-    </div>
+    </AppShell>
   )
 }

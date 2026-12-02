@@ -27,11 +27,24 @@ function normPlatform(p?: unknown): Platform {
 
 function normUsername(username: string, platform: Platform): string {
   const s = username.trim()
-  if (platform === 'twitch' || platform === 'kick' || platform === 'soop') {
+  if (
+    platform === 'twitch' ||
+    platform === 'kick' ||
+    platform === 'soop' ||
+    platform === 'chzzk' ||
+    platform === 'twitcast' ||
+    platform === '17live' ||
+    platform === 'younow' ||
+    platform === 'rutube'
+  ) {
     return s.toLowerCase()
   }
   if (platform === 'youtube') {
     if (/^v_[A-Za-z0-9_-]{11}$/.test(s) || /^UC[A-Za-z0-9_-]{22}$/.test(s)) return s
+    return s.toLowerCase()
+  }
+  if (platform === 'rumble') {
+    if (/^v_v[A-Za-z0-9]{4,16}$/.test(s)) return s
     return s.toLowerCase()
   }
   return s

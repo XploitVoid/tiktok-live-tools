@@ -4,7 +4,7 @@ import { Users, VolumeX, Volume2, ArrowUpRight } from 'lucide-react'
 import { fmtViewers } from '@/lib/format'
 import { useI18n } from '@/lib/i18n'
 import { loadPlayers } from '@/lib/players'
-import { normalizePlatform, safeImageUrl } from '@/lib/utils'
+import { formatDisplayHandle, normalizePlatform, safeImageUrl } from '@/lib/utils'
 import { PlatformBadge } from '@/components/PlatformBadge'
 import type { CheckResult } from '@/lib/types'
 
@@ -17,28 +17,119 @@ interface GridTileProps {
 
 interface PickedStream {
   url: string
-  kind: 'flv' | 'hls' | 'dash'
+  kind: 'flv' | 'hls' | 'dash' | 'transcode'
   quality: string
+  audioUrl?: string
+}
+
+function isAudioOnlyEntry(key: string, url?: string): boolean {
+  if (!url) return true
+  return key === 'ao' || /only_audio=1/i.test(url)
+}
+
+function resolveStreamAudio(entry: CheckResult, quality: string, kind: 'flv' | 'hls' | 'dash' | 'transcode'): string | undefined {
+  const audioMap = entry.streams?.audioByQuality
+  if (!audioMap) return undefined
+  if (quality && quality !== 'auto' && audioMap[quality]) return audioMap[quality]
+  if (kind === 'dash') return audioMap.ao
+  return undefined
+}
+
+function resolvePlayableHlsOrTranscode(
+  entry: CheckResult,
+  hlsUrl: string,
+  q: string,
+): PickedStream {
+  const separateAudio = entry.streams?.audioByQuality?.[q]
+  if (separateAudio) {
+    const masterHls = entry.streams?.hls
+    const isMasterVideoOnly = Boolean(
+      masterHls &&
+      Object.entries(entry.streams?.hlsByQuality || {}).some(([k, u]) => u === masterHls && Boolean(entry.streams?.audioByQuality?.[k])),
+    )
+    if (masterHls && masterHls !== hlsUrl && !isMasterVideoOnly) {
+      return { url: masterHls, kind: 'hls', quality: 'auto' }
+    }
+    return { url: hlsUrl, kind: 'transcode', quality: q, audioUrl: separateAudio }
+  }
+  return { url: hlsUrl, kind: 'hls', quality: q }
+}
+
+function resolveMasterHls(entry: CheckResult): PickedStream | null {
+  const masterHls = entry.streams?.hls
+  if (!masterHls) return null
+  for (const [k, u] of Object.entries(entry.streams?.hlsByQuality || {})) {
+    if (u === masterHls && entry.streams?.audioByQuality?.[k]) {
+      return { url: masterHls, kind: 'transcode', quality: k, audioUrl: entry.streams.audioByQuality[k] }
+    }
+  }
+  return { url: masterHls, kind: 'hls', quality: 'auto' }
 }
 
 function pickStream(entry: CheckResult, qPref: string, preferHls = false): PickedStream | null {
   const hlsMap = entry.streams?.hlsByQuality || {}
   const hlsOrder = qPref === 'hd'
-    ? ['hd_60', 'hd', 'sd', 'ld', 'origin', 'uhd_60', 'uhd']
-    : ['ld', 'sd', 'hd', 'hd_60', 'origin', 'uhd']
+    ? ['uhd4k_60', 'uhd4k', 'qhd_60', 'qhd', 'hd_60', 'hd', 'sd', 'ld', 'origin', 'uhd_60', 'uhd']
+    : ['ld', 'sd', 'hd', 'hd_60', 'origin', 'uhd_60', 'uhd', 'qhd_60', 'qhd', 'uhd4k_60', 'uhd4k']
   if (preferHls) {
-    for (const q of hlsOrder) if (hlsMap[q]) return { url: hlsMap[q], kind: 'hls', quality: q }
-    if (entry.streams?.hls) return { url: entry.streams.hls, kind: 'hls', quality: 'auto' }
+    for (const q of hlsOrder) {
+      if (hlsMap[q] && !isAudioOnlyEntry(q, hlsMap[q])) return resolvePlayableHlsOrTranscode(entry, hlsMap[q], q)
+    }
+    const firstHls = Object.entries(hlsMap).find(([k, u]) => !isAudioOnlyEntry(k, u))
+    if (firstHls) return resolvePlayableHlsOrTranscode(entry, firstHls[1], firstHls[0])
+    const masterPick = resolveMasterHls(entry)
+    if (masterPick) return masterPick
   }
   const f = entry.streams?.flv || {}
-  const order = qPref === 'hd' ? ['hd', 'origin', 'uhd', 'sd', 'ld'] : ['ld', 'sd', 'hd', 'origin', 'uhd']
-  for (const q of order) if (f[q]) return { url: f[q], kind: 'flv', quality: q }
-  for (const q of hlsOrder) if (hlsMap[q]) return { url: hlsMap[q], kind: 'hls', quality: q }
-  if (entry.streams?.hls) return { url: entry.streams.hls, kind: 'hls', quality: 'auto' }
+  const order = qPref === 'hd'
+    ? ['uhd4k_60', 'uhd4k', 'qhd_60', 'qhd', 'hd', 'origin', 'uhd_60', 'uhd', 'sd', 'ld']
+    : ['ld', 'sd', 'hd', 'origin', 'uhd_60', 'uhd', 'qhd_60', 'qhd', 'uhd4k_60', 'uhd4k']
+  for (const q of order) {
+    if (f[q] && !isAudioOnlyEntry(q, f[q])) {
+      const audioUrl = resolveStreamAudio(entry, q, 'flv')
+      return audioUrl ? { url: f[q], kind: 'transcode', quality: q, audioUrl } : { url: f[q], kind: 'flv', quality: q }
+    }
+  }
+  const firstFlv = Object.entries(f).find(([k, u]) => !isAudioOnlyEntry(k, u))
+  if (firstFlv) {
+    const audioUrl = resolveStreamAudio(entry, firstFlv[0], 'flv')
+    return audioUrl
+      ? { url: firstFlv[1], kind: 'transcode', quality: firstFlv[0], audioUrl }
+      : { url: firstFlv[1], kind: 'flv', quality: firstFlv[0] }
+  }
+  for (const q of hlsOrder) {
+    if (hlsMap[q] && !isAudioOnlyEntry(q, hlsMap[q])) return resolvePlayableHlsOrTranscode(entry, hlsMap[q], q)
+  }
+  const firstHls = Object.entries(hlsMap).find(([k, u]) => !isAudioOnlyEntry(k, u))
+  if (firstHls) return resolvePlayableHlsOrTranscode(entry, firstHls[1], firstHls[0])
+  const masterFallback = resolveMasterHls(entry)
+  if (masterFallback) return masterFallback
   const cmaf = entry.streams?.cmaf || {}
-  for (const q of order) if (cmaf[q]) return { url: cmaf[q], kind: 'dash', quality: q }
-  const firstCmaf = Object.entries(cmaf).find(([, u]) => !!u)
-  if (firstCmaf) return { url: firstCmaf[1], kind: 'dash', quality: firstCmaf[0] }
+  for (const q of order) {
+    if (cmaf[q] && !isAudioOnlyEntry(q, cmaf[q])) {
+      return { url: cmaf[q], kind: 'dash', quality: q, audioUrl: resolveStreamAudio(entry, q, 'dash') }
+    }
+  }
+  const firstCmaf = Object.entries(cmaf).find(([k, u]) => !isAudioOnlyEntry(k, u))
+  if (firstCmaf) {
+    return { url: firstCmaf[1], kind: 'dash', quality: firstCmaf[0], audioUrl: resolveStreamAudio(entry, firstCmaf[0], 'dash') }
+  }
+  // HEVC fallback (transcoded to H.264 FLV via /api/transcode)
+  const hevc = entry.streams?.hevc
+  if (hevc) {
+    for (const map of [hevc.flv, hevc.hls, hevc.cmaf]) {
+      if (!map) continue
+      for (const q of order) {
+        if (map[q] && !isAudioOnlyEntry(q, map[q])) {
+          return { url: map[q], kind: 'transcode', quality: `hevc:${q}`, audioUrl: resolveStreamAudio(entry, q, map === hevc.cmaf ? 'dash' : 'transcode') }
+        }
+      }
+      const first = Object.entries(map).find(([k, u]) => !isAudioOnlyEntry(k, u))
+      if (first) {
+        return { url: first[1], kind: 'transcode', quality: `hevc:${first[0]}`, audioUrl: resolveStreamAudio(entry, first[0], map === hevc.cmaf ? 'dash' : 'transcode') }
+      }
+    }
+  }
   return null
 }
 
@@ -73,15 +164,18 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
   const pickedUrl = pick?.url ?? ''
   const pickedKind = pick?.kind ?? ''
   const pickedQ = pick?.quality ?? ''
+  const pickedAudioUrl = pick?.audioUrl ?? ''
   const platform = normalizePlatform(entry.platform)
   // Keep latest entry/url in refs so Twitch rotating Usher session tokens on
   // 60s refreshes don't tear down and re-buffer an actively playing tile.
   const latestUrlRef = useRef(pickedUrl)
+  const latestAudioUrlRef = useRef(pickedAudioUrl)
   const latestEntryRef = useRef(entry)
   useEffect(() => {
     latestUrlRef.current = pickedUrl
+    latestAudioUrlRef.current = pickedAudioUrl
     latestEntryRef.current = entry
-  }, [pickedUrl, entry])
+  }, [pickedUrl, pickedAudioUrl, entry])
 
   const streamKey = pick
     ? `${platform}:${entry.username}:${pickedKind}:${pickedQ}:${platform === 'twitch' ? 'live' : pickedUrl}`
@@ -160,11 +254,20 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
         return latestUrlRef.current || activeUrl
       }
 
-      if (flvLib && flvLib.isSupported() && (activeKind === 'flv' || activeKind === 'dash')) {
-        const mediaSource = activeKind === 'dash'
+      if (flvLib && flvLib.isSupported() && (activeKind === 'flv' || activeKind === 'dash' || activeKind === 'transcode')) {
+        const transcodeAudio = latestAudioUrlRef.current
+        const entryRoomId = latestEntryRef.current.roomId
+        const ytParams = platform === 'youtube'
+          ? (entryRoomId && /^[A-Za-z0-9_-]{11}$/.test(entryRoomId) ? '&ytVideoId=' + encodeURIComponent(entryRoomId) : '') +
+            (pickedQ ? '&ytQuality=' + encodeURIComponent(pickedQ) : '')
+          : ''
+        const transcodeUrl = '/api/transcode?url=' + encodeURIComponent(activeUrl) +
+          (transcodeAudio ? '&audioUrl=' + encodeURIComponent(transcodeAudio) : '') +
+          ytParams
+        const mediaSource = (activeKind === 'dash' || activeKind === 'transcode')
           ? {
               type: 'flv',
-              url: '/api/transcode?url=' + encodeURIComponent(activeUrl),
+              url: transcodeUrl,
               isLive: true,
               cors: true,
               hasAudio: true,
@@ -258,7 +361,7 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
       for (const p of players) { try { p.destroy() } catch { /* ignore */ } }
       try { video.removeAttribute('src'); video.load() } catch { /* ignore */ }
     }
-  }, [streamKey, pickedKind, quality])
+  }, [streamKey, pickedKind, pickedQ, platform, quality])
 
   const toggleMute = () => {
     setMutedOverride({ prop: muted, val: !localMuted })
@@ -281,17 +384,17 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
           muted={localMuted}
         />
         <div className="absolute top-2 left-2 flex items-center gap-1.5 z-10">
-          <span className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-600/90 backdrop-blur-sm shadow-lg shadow-red-600/30 text-white">
+          <span className="flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-red-600/90 backdrop-blur-sm shadow-lg shadow-red-600/30 text-white">
             <span className="w-1.5 h-1.5 rounded-full bg-white inline-block" /> LIVE
           </span>
           {pickedQ && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/50 backdrop-blur-sm text-slate-300">
+            <span className="px-1.5 py-0.5 rounded-full text-[11px] bg-black/50 backdrop-blur-sm text-slate-300">
               {pickedQ}
             </span>
           )}
         </div>
         <div className="absolute top-2 right-2 z-10">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-mono tabular-nums bg-black/65 backdrop-blur-sm text-zinc-200 border border-white/10">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums bg-black/65 backdrop-blur-sm text-zinc-200 border border-white/10">
             <Users className="w-2.5 h-2.5" /> {fmtViewers(entry.viewerCount)}
           </span>
         </div>
@@ -321,18 +424,22 @@ export function GridTile({ entry, quality, muted, preferHls = false }: GridTileP
           <img
             src={avatarUrl}
             alt={entry.username}
+            width={24}
+            height={24}
+            loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setFailedAvatarUrl(avatarUrl)}
             className="w-6 h-6 rounded-full object-cover flex-shrink-0 ring-1 ring-pink-500/30"
           />
         ) : (
-          <div className="w-6 h-6 rounded-full bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center text-[10px] font-bold flex-shrink-0 text-white">
+          <div className="w-6 h-6 rounded-full bg-gradient-to-br from-pink-500 to-purple-600 flex items-center justify-center text-[11px] font-bold flex-shrink-0 text-white">
             {(entry.username[0] || '?').toUpperCase()}
           </div>
         )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-semibold text-sm text-foreground truncate">@{entry.username}</span>
+            <span className="font-semibold text-sm text-foreground truncate">{formatDisplayHandle(entry.platform, entry.username)}</span>
             {normalizePlatform(entry.platform) !== 'tiktok' && (
               <PlatformBadge platform={normalizePlatform(entry.platform)} />
             )}

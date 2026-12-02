@@ -113,11 +113,12 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
                 type="password"
                 autoFocus
                 placeholder={t('authPlaceholder')}
+                aria-label={t('authPlaceholder')}
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
                 disabled={submitting}
               />
-              {error && <div className="text-xs text-destructive">{error}</div>}
+              {error && <div role="alert" className="text-xs text-destructive">{error}</div>}
               <Button type="submit" className="w-full" disabled={submitting || !token.trim()}>
                 {submitting ? t('authChecking') : t('authSubmit')}
               </Button>

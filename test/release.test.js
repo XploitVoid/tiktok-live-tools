@@ -278,3 +278,11 @@ test('package-release Phase 5 regressions: node version validation, strict parse
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Audit Round 2 release regressions: package-release copies scripts/install-ytdlp.js and installer enforces fetch timeouts', () => {
+  const pkgSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'package-release.js'), 'utf8');
+  assert.ok(pkgSrc.includes("'install-ytdlp.js'") || pkgSrc.includes('"install-ytdlp.js"'), 'package-release must stage scripts/install-ytdlp.js');
+  const instSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'install-ytdlp.js'), 'utf8');
+  assert.ok(instSrc.includes('AbortSignal.timeout'), 'install-ytdlp must timeout metadata fetches');
+  assert.ok(instSrc.includes('AbortController'), 'install-ytdlp must guard binary download against stalls');
+});
