@@ -3,10 +3,13 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 
-const { resolveUrls } = require('../launcher');
+const { resolveUrls, isPortAvailable, findAvailablePort, findRunningInstance } = require('../launcher');
+const { APP_ROOT, getDataDir, dataPath } = require('../lib/data-dir');
 const {
   normalizeVersion,
   normalizeNodeVersion,
@@ -17,10 +20,14 @@ const {
   pruneFfprobeStatic,
   generateChecksumsAndSource,
   createUnixTarGz,
+  findCscPath,
+  compilePortableStub,
+  packPortableExe,
 } = require('../scripts/package-release');
 const {
   extractChangelogSection,
   buildReleaseNotes,
+  classifyAsset,
 } = require('../scripts/extract-release-notes');
 
 function withTempDir(fn) {
@@ -285,4 +292,228 @@ test('Audit Round 2 release regressions: package-release copies scripts/install-
   const instSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'install-ytdlp.js'), 'utf8');
   assert.ok(instSrc.includes('AbortSignal.timeout'), 'install-ytdlp must timeout metadata fetches');
   assert.ok(instSrc.includes('AbortController'), 'install-ytdlp must guard binary download against stalls');
+});
+
+test('data-dir resolves APP_ROOT by default and honors TLR_DATA_DIR override', () => {
+  const prev = process.env.TLR_DATA_DIR;
+  try {
+    delete process.env.TLR_DATA_DIR;
+    assert.equal(getDataDir(), APP_ROOT);
+    assert.equal(dataPath('settings.json'), path.join(APP_ROOT, 'settings.json'));
+
+    const custom = path.resolve(os.tmpdir(), 'tlr-custom-data-dir');
+    process.env.TLR_DATA_DIR = custom;
+    assert.equal(getDataDir(), custom);
+    assert.equal(dataPath('recordings', 'clip.mp4'), path.join(custom, 'recordings', 'clip.mp4'));
+  } finally {
+    if (prev === undefined) delete process.env.TLR_DATA_DIR;
+    else process.env.TLR_DATA_DIR = prev;
+  }
+
+  assert.deepEqual(classifyAsset('tiktok-live-recorder-v2.1.0-windows-x64-portable.exe'), {
+    platform: 'Windows (x64)',
+    format: 'Portable Single-File (`.exe`)',
+  });
+});
+
+test('settings honors TLR_DATA_DIR for DEFAULT_RECORDINGS_DIR and storage path validation', () => {
+  withTempDir((tmpData) => {
+    const script = [
+      "const path = require('path');",
+      "const s = require('./lib/settings');",
+      'const rootCheck = s.validateRecordingsDirPath(process.env.TLR_DATA_DIR);',
+      "const subCheck = s.validateRecordingsDirPath(path.join(process.env.TLR_DATA_DIR, 'clips'));",
+      'console.log(JSON.stringify({ def: s.DEFAULT_RECORDINGS_DIR, rootCheck, subCheck }));',
+    ].join(' ');
+    const res = spawnSync(process.execPath, ['-e', script], {
+      cwd: path.resolve(__dirname, '..'),
+      env: { ...process.env, TLR_DATA_DIR: tmpData },
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const parsed = JSON.parse(res.stdout.trim());
+    assert.equal(parsed.def, path.join(tmpData, 'recordings'));
+    assert.equal(parsed.rootCheck.ok, false);
+    assert.equal(parsed.rootCheck.code, 'BAD_STORAGE_PATH');
+    assert.equal(parsed.subCheck.ok, true);
+    assert.equal(parsed.subCheck.value, path.join(tmpData, 'clips'));
+  });
+});
+
+test('Windows portable single-file .exe extracts once, caches, passes TLR_DATA_DIR, and rejects corruption', async (t) => {
+  const cscPath = process.platform === 'win32' ? findCscPath() : null;
+  if (!cscPath) {
+    t.skip('Windows csc.exe (.NET Framework 4.x) not available on this host');
+    return;
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tlr-portable-e2e-'));
+  try {
+    const bundleDir = path.join(dir, 'bundle');
+    const runtimeDir = path.join(bundleDir, 'runtime');
+    const appDir = path.join(bundleDir, 'app');
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'launcher.js'), '// mock launcher\n', 'utf8');
+
+    const mockNodeCs = path.join(dir, 'mock-node.cs');
+    const mockNodeExe = path.join(runtimeDir, 'node.exe');
+    fs.writeFileSync(
+      mockNodeCs,
+      [
+        'using System;',
+        'class MockNode {',
+        '  static int Main(string[] args) {',
+        '    Console.WriteLine("TLR_DATA_DIR=" + (Environment.GetEnvironmentVariable("TLR_DATA_DIR") ?? ""));',
+        '    Console.WriteLine("CWD=" + Environment.CurrentDirectory);',
+        '    Console.WriteLine("ARGS=" + string.Join("|", args));',
+        '    return 0;',
+        '  }',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const mockCompile = spawnSync(cscPath, ['/nologo', '/target:exe', `/out:${mockNodeExe}`, mockNodeCs], { encoding: 'utf8' });
+    assert.equal(mockCompile.status, 0, mockCompile.stdout + mockCompile.stderr);
+
+    const payloadZip = path.join(dir, 'payload.zip');
+    const zipRes = spawnSync('tar.exe', ['-a', '-cf', payloadZip, '-C', bundleDir, 'app', 'runtime'], { encoding: 'utf8' });
+    assert.equal(zipRes.status, 0, zipRes.stderr);
+
+    const stubExe = path.join(dir, 'stub.exe');
+    compilePortableStub({ outStubExe: stubExe, version: '2.1.0', cscPath });
+
+    const portableRunDir = path.join(dir, 'portable-bin');
+    fs.mkdirSync(portableRunDir, { recursive: true });
+    const portableExe = path.join(portableRunDir, 'mock-portable.exe');
+    const packed = await packPortableExe({ stubExePath: stubExe, payloadZipPath: payloadZip, outExePath: portableExe });
+    assert.ok(packed.payloadOffset > 0 && packed.payloadLength > 0);
+
+    const cacheBase = path.join(dir, 'cache');
+    const runEnv = {
+      ...process.env,
+      TLR_CACHE_DIR: cacheBase,
+      TLR_NO_PAUSE: '1',
+      TLR_DATA_DIR: '',
+    };
+    delete runEnv.TLR_DATA_DIR;
+
+    const expectedDataDir = path.join(portableRunDir, 'TikTokLiveRecorder-Data');
+    const firstRun = spawnSync(portableExe, ['--flag', 'hello world'], { env: runEnv, encoding: 'utf8' });
+    assert.equal(firstRun.status, 0, firstRun.stdout + firstRun.stderr);
+    assert.match(firstRun.stdout, /First-time setup/);
+    assert.ok(firstRun.stdout.includes(`TLR_DATA_DIR=${expectedDataDir}`), firstRun.stdout);
+    assert.equal(fs.existsSync(expectedDataDir), true);
+    assert.deepEqual(fs.readdirSync(portableRunDir).sort(), ['TikTokLiveRecorder-Data', 'mock-portable.exe']);
+    assert.ok(firstRun.stdout.includes(`CWD=${path.join(cacheBase, `r-${packed.payloadSha256.slice(0, 16)}`, 'app')}`), firstRun.stdout);
+    assert.ok(firstRun.stdout.includes('ARGS=--max-http-header-size=65536|'), firstRun.stdout);
+    assert.ok(firstRun.stdout.includes('launcher.js|--flag|hello world'), firstRun.stdout);
+
+    const readyMarker = path.join(cacheBase, `r-${packed.payloadSha256.slice(0, 16)}`, '.ready');
+    assert.equal(fs.existsSync(readyMarker), true);
+    assert.equal(fs.readFileSync(readyMarker, 'utf8').trim(), packed.payloadSha256);
+
+    const secondRun = spawnSync(portableExe, ['--second'], { env: runEnv, encoding: 'utf8' });
+    assert.equal(secondRun.status, 0, secondRun.stdout + secondRun.stderr);
+    assert.doesNotMatch(secondRun.stdout, /First-time setup/);
+    assert.ok(secondRun.stdout.includes('launcher.js|--second'), secondRun.stdout);
+
+    // Corrupt 1 byte inside the ZIP payload and verify SHA-256 check rejects it
+    const corruptExe = path.join(dir, 'corrupt-portable.exe');
+    fs.copyFileSync(portableExe, corruptExe);
+    const fd = fs.openSync(corruptExe, 'r+');
+    try {
+      const byteBuf = Buffer.alloc(1);
+      const flipPos = packed.payloadOffset + Math.min(16, Math.floor(packed.payloadLength / 2));
+      fs.readSync(fd, byteBuf, 0, 1, flipPos);
+      byteBuf[0] ^= 0xff;
+      fs.writeSync(fd, byteBuf, 0, 1, flipPos);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const corruptCache = path.join(dir, 'corrupt-cache');
+    const corruptRun = spawnSync(corruptExe, [], {
+      env: { ...runEnv, TLR_CACHE_DIR: corruptCache },
+      encoding: 'utf8',
+    });
+    assert.notEqual(corruptRun.status, 0);
+    assert.match(corruptRun.stderr, /integrity/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('launcher.isPortAvailable and findAvailablePort skip occupied TCP ports', async () => {
+  const srv = net.createServer();
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  try {
+    const busyPort = srv.address().port;
+    assert.equal(await isPortAvailable(busyPort, '127.0.0.1'), false);
+    const freePort = await findAvailablePort(busyPort, '127.0.0.1', 20);
+    assert.ok(Number.isInteger(freePort) && freePort > busyPort, `Expected port > ${busyPort}, got ${freePort}`);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test('launcher.findRunningInstance detects healthy TLR instance on fallback port', async () => {
+  let basePort = null;
+  for (let p = 41000; p < 41200; p++) {
+    if ((await isPortAvailable(p, '127.0.0.1')) && (await isPortAvailable(p + 1, '127.0.0.1'))) {
+      basePort = p;
+      break;
+    }
+  }
+  assert.ok(basePort, 'Expected two consecutive free ports');
+
+  const dummy = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('other app');
+  });
+  const tlrMock = http.createServer((req, res) => {
+    if (req.url === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"ok":true}');
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => dummy.listen(basePort, '127.0.0.1', resolve));
+  await new Promise((resolve) => tlrMock.listen(basePort + 1, '127.0.0.1', resolve));
+  try {
+    const noScan = await findRunningInstance({ PORT: String(basePort), HOST: '127.0.0.1' }, { scanFallbackPorts: false });
+    assert.equal(noScan, null);
+
+    const found = await findRunningInstance({ PORT: String(basePort), HOST: '127.0.0.1' }, { scanFallbackPorts: true, maxOffset: 5 });
+    assert.ok(found, 'Expected findRunningInstance to locate fallback instance');
+    assert.equal(found.port, basePort + 1);
+  } finally {
+    await new Promise((resolve) => dummy.close(resolve));
+    await new Promise((resolve) => tlrMock.close(resolve));
+  }
+});
+
+test('ffmpeg.resolveFfmpeg and resolveFfprobe prefer bundled static binaries when TLR_PORTABLE_EXE is set', () => {
+  const script = [
+    "const path = require('path');",
+    "const ff = require('./lib/ffmpeg');",
+    'console.log(JSON.stringify({ ffmpeg: ff.resolveFfmpeg(), ffprobe: ff.resolveFfprobe() }));',
+  ].join(' ');
+  const env = { ...process.env, TLR_PORTABLE_EXE: 'C:\\portable\\app.exe' };
+  delete env.FFMPEG_PATH;
+  delete env.FFPROBE_PATH;
+
+  const res = spawnSync(process.execPath, ['-e', script], {
+    cwd: path.resolve(__dirname, '..'),
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout.trim());
+  assert.equal(path.resolve(parsed.ffmpeg), path.resolve(require('ffmpeg-static')));
+  assert.equal(path.resolve(parsed.ffprobe), path.resolve(require('ffprobe-static').path));
 });

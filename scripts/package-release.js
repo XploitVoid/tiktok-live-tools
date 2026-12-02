@@ -18,6 +18,8 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_REPO = 'XploitVoid/live-stream-recorder';
 const DEFAULT_REPO_URL = `https://github.com/${DEFAULT_REPO}`;
 const DEFAULT_NODE_VERSION = 'v22.23.5';
+const PORTABLE_MAGIC = 'TLRPACK1';
+const PORTABLE_TRAILER_BYTES = 56;
 
 const FORBIDDEN_RELEASE_FILES = new Set([
   '.env',
@@ -584,38 +586,202 @@ async function createUnixTarGz(stagingParent, bundleDirName, outTarGz, isExecuta
   return outTarGz;
 }
 
-async function createArchive({ stagingParent, bundleDirName, outDir, version, targetSpec }) {
+function createZipFromDir(stagingRoot, outZip) {
+  fs.rmSync(outZip, { force: true });
+  const topItems = fs.readdirSync(stagingRoot).sort();
+
+  if (process.platform === 'win32') {
+    const tarRes = spawnSync('tar.exe', ['-a', '-cf', outZip, '-C', stagingRoot, ...topItems], {
+      stdio: 'inherit',
+    });
+    if (tarRes.status !== 0 || !fs.existsSync(outZip)) {
+      console.log('[package] tar.exe archive failed or unavailable, falling back to Compress-Archive...');
+      const psScript = 'Get-ChildItem -LiteralPath $env:TLR_ZIP_SRC -Force | Compress-Archive -DestinationPath $env:TLR_ZIP_DST -Force';
+      const psRes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        stdio: 'inherit',
+        env: { ...process.env, TLR_ZIP_SRC: stagingRoot, TLR_ZIP_DST: outZip },
+      });
+      if (psRes.status !== 0 || !fs.existsSync(outZip)) {
+        throw new Error('Failed to create portable zip archive via tar.exe and Compress-Archive');
+      }
+    }
+  } else {
+    const zipRes = spawnSync('zip', ['-rq', outZip, ...topItems], { cwd: stagingRoot, stdio: 'inherit' });
+    if (zipRes.status !== 0 || !fs.existsSync(outZip)) {
+      throw new Error('Failed to create portable zip archive via zip');
+    }
+  }
+  return outZip;
+}
+
+function findCscPath() {
+  if (process.platform !== 'win32') return null;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const candidates = [
+    path.join(sysRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  const whereRes = spawnSync('where.exe', ['csc.exe'], { encoding: 'utf8' });
+  if (whereRes.status === 0 && whereRes.stdout) {
+    const first = whereRes.stdout.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
+    if (first && fs.existsSync(first)) return first;
+  }
+  return null;
+}
+
+function toWindowsFileVersion(version) {
+  const cleaned = normalizeVersion(version);
+  const core = cleaned.split(/[-+]/)[0];
+  const parts = core.split('.').map((n) => {
+    const v = Number.parseInt(n, 10);
+    return Number.isFinite(v) && v >= 0 && v <= 65535 ? v : 0;
+  });
+  while (parts.length < 4) parts.push(0);
+  return parts.slice(0, 4).join('.');
+}
+
+function compilePortableStub({ outStubExe, version, cscPath = findCscPath() }) {
+  if (!cscPath) {
+    throw new Error('csc.exe (.NET Framework 4.x compiler) not found');
+  }
+  const launcherCs = path.join(ROOT_DIR, 'packaging', 'windows', 'portable-launcher.cs');
+  if (!fs.existsSync(launcherCs)) {
+    throw new Error(`Portable launcher source missing: ${launcherCs}`);
+  }
+  fs.mkdirSync(path.dirname(outStubExe), { recursive: true });
+  fs.rmSync(outStubExe, { force: true });
+
+  const winVer = toWindowsFileVersion(version);
+  const cleanVer = normalizeVersion(version);
+  const asmInfoPath = path.join(path.dirname(outStubExe), `portable-assembly-info-${process.pid}-${Date.now()}.cs`);
+  const asmInfo = [
+    'using System.Reflection;',
+    '',
+    '[assembly: AssemblyTitle("TikTok LIVE Recorder")]',
+    '[assembly: AssemblyDescription("Multi-platform local live stream recorder (Portable)")]',
+    '[assembly: AssemblyCompany("XploitVoid")]',
+    '[assembly: AssemblyProduct("TikTok LIVE Recorder")]',
+    `[assembly: AssemblyVersion("${winVer}")]`,
+    `[assembly: AssemblyFileVersion("${winVer}")]`,
+    `[assembly: AssemblyInformationalVersion("${cleanVer}")]`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(asmInfoPath, asmInfo, 'utf8');
+
+  try {
+    const args = [
+      '/nologo',
+      '/target:exe',
+      '/platform:x64',
+      '/optimize+',
+      '/utf8output',
+      '/r:System.IO.Compression.dll',
+      '/r:System.IO.Compression.FileSystem.dll',
+    ];
+    const iconPath = path.join(ROOT_DIR, 'packaging', 'windows', 'app.ico');
+    if (fs.existsSync(iconPath)) {
+      args.push(`/win32icon:${iconPath}`);
+    }
+    args.push(`/out:${outStubExe}`, launcherCs, asmInfoPath);
+
+    const res = spawnSync(cscPath, args, { stdio: 'inherit' });
+    if (res.error) throw res.error;
+    if (res.status !== 0 || !fs.existsSync(outStubExe)) {
+      throw new Error(`csc.exe failed compiling portable stub (exit ${res.status})`);
+    }
+    return outStubExe;
+  } finally {
+    fs.rmSync(asmInfoPath, { force: true });
+  }
+}
+
+async function copyFileToStreamAndHash(srcPath, outStream, hash) {
+  const rs = fs.createReadStream(srcPath, { highWaterMark: 64 * 1024 });
+  for await (const chunk of rs) {
+    if (hash) hash.update(chunk);
+    await writeChunk(outStream, chunk);
+  }
+}
+
+async function packPortableExe({ stubExePath, payloadZipPath, outExePath }) {
+  const payloadOffset = fs.statSync(stubExePath).size;
+  const payloadLength = fs.statSync(payloadZipPath).size;
+  if (payloadOffset <= 0 || payloadLength <= 0) {
+    throw new Error('Stub EXE and payload ZIP must both be non-empty');
+  }
+
+  fs.mkdirSync(path.dirname(outExePath), { recursive: true });
+  fs.rmSync(outExePath, { force: true });
+
+  const outStream = fs.createWriteStream(outExePath);
+  const donePromise = finished(outStream);
+  donePromise.catch(() => {});
+  const hash = crypto.createHash('sha256');
+
+  try {
+    await copyFileToStreamAndHash(stubExePath, outStream, null);
+    await copyFileToStreamAndHash(payloadZipPath, outStream, hash);
+
+    const digest = hash.digest();
+    const trailer = Buffer.alloc(PORTABLE_TRAILER_BYTES);
+    trailer.writeBigInt64LE(BigInt(payloadOffset), 0);
+    trailer.writeBigInt64LE(BigInt(payloadLength), 8);
+    digest.copy(trailer, 16);
+    trailer.write(PORTABLE_MAGIC, 48, 8, 'ascii');
+
+    await writeChunk(outStream, trailer);
+    outStream.end();
+    await donePromise;
+    return {
+      outExePath,
+      payloadOffset,
+      payloadLength,
+      payloadSha256: digest.toString('hex'),
+    };
+  } catch (err) {
+    outStream.destroy(err);
+    fs.rmSync(outExePath, { force: true });
+    throw err;
+  }
+}
+
+async function createArchive({ stagingParent, bundleDirName, outDir, version, targetSpec, portableZip = false }) {
   const artifactsDir = path.join(outDir, 'artifacts');
   fs.mkdirSync(artifactsDir, { recursive: true });
 
   if (targetSpec.isWindows) {
-    const outZip = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}-portable.zip`);
-    fs.rmSync(outZip, { force: true });
     const stagingRoot = path.join(stagingParent, bundleDirName);
-    const topItems = fs.readdirSync(stagingRoot).sort();
+    const outZip = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}-portable.zip`);
+    const outPortableExe = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}-portable.exe`);
+    const cscPath = !portableZip && process.platform === 'win32' ? findCscPath() : null;
 
-    if (process.platform === 'win32') {
-      const tarRes = spawnSync('tar.exe', ['-a', '-cf', outZip, '-C', stagingRoot, ...topItems], {
-        stdio: 'inherit',
-      });
-      if (tarRes.status !== 0 || !fs.existsSync(outZip)) {
-        console.log('[package] tar.exe archive failed or unavailable, falling back to Compress-Archive...');
-        const psScript = 'Get-ChildItem -LiteralPath $env:TLR_ZIP_SRC -Force | Compress-Archive -DestinationPath $env:TLR_ZIP_DST -Force';
-        const psRes = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-          stdio: 'inherit',
-          env: { ...process.env, TLR_ZIP_SRC: stagingRoot, TLR_ZIP_DST: outZip },
+    if (!portableZip && cscPath) {
+      const tmpPayloadZip = path.join(stagingParent, `${bundleDirName}-payload.zip`);
+      const tmpStubExe = path.join(stagingParent, `${bundleDirName}-stub.exe`);
+      try {
+        console.log('[package] Building single-file Windows Portable (.exe)...');
+        createZipFromDir(stagingRoot, tmpPayloadZip);
+        compilePortableStub({ outStubExe: tmpStubExe, version, cscPath });
+        await packPortableExe({
+          stubExePath: tmpStubExe,
+          payloadZipPath: tmpPayloadZip,
+          outExePath: outPortableExe,
         });
-        if (psRes.status !== 0 || !fs.existsSync(outZip)) {
-          throw new Error('Failed to create portable zip archive via tar.exe and Compress-Archive');
-        }
-      }
-    } else {
-      const zipRes = spawnSync('zip', ['-rq', outZip, ...topItems], { cwd: stagingRoot, stdio: 'inherit' });
-      if (zipRes.status !== 0 || !fs.existsSync(outZip)) {
-        throw new Error('Failed to create portable zip archive via zip');
+        fs.rmSync(outZip, { force: true });
+        return outPortableExe;
+      } finally {
+        fs.rmSync(tmpPayloadZip, { force: true });
+        fs.rmSync(tmpStubExe, { force: true });
       }
     }
-    return outZip;
+
+    if (!portableZip && process.platform === 'win32') {
+      console.log('[package] csc.exe not found; falling back to portable .zip archive.');
+    }
+    return createZipFromDir(stagingRoot, outZip);
   }
 
   const outTar = path.join(artifactsDir, `tiktok-live-recorder-v${version}-${targetSpec.name}.tar.gz`);
@@ -692,6 +858,7 @@ function parseArgs(argv) {
     reuseNodeModules: false,
     noArchive: false,
     noInstaller: false,
+    portableZip: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -716,6 +883,8 @@ function parseArgs(argv) {
       opts.noArchive = true;
     } else if (arg === '--no-installer') {
       opts.noInstaller = true;
+    } else if (arg === '--portable-zip') {
+      opts.portableZip = true;
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -896,6 +1065,7 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
       outDir: opts.outDir,
       version,
       targetSpec,
+      portableZip: opts.portableZip,
     });
     if (targetSpec.isWindows && !opts.noInstaller) {
       installerPath = buildWindowsInstaller({ stagingRoot, artifactsDir, version });
@@ -988,6 +1158,8 @@ if (require.main === module) {
 module.exports = {
   TARGETS,
   FORBIDDEN_RELEASE_FILES,
+  PORTABLE_MAGIC,
+  PORTABLE_TRAILER_BYTES,
   normalizeVersion,
   normalizeNodeVersion,
   parseArgs,
@@ -998,4 +1170,7 @@ module.exports = {
   sha256File,
   generateChecksumsAndSource,
   createUnixTarGz,
+  findCscPath,
+  compilePortableStub,
+  packPortableExe,
 };

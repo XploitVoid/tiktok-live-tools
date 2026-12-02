@@ -1,7 +1,8 @@
 // server.js — Local webapp for checking, streaming and recording TikTok LIVE.
 // Run: npm run web   (opens http://localhost:3000)
 
-require('dotenv').config();
+const { dataPath } = require('./lib/data-dir');
+require('dotenv').config({ path: dataPath('.env'), quiet: true });
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
@@ -394,4 +395,8 @@ httpServer = app.listen(PORT, HOST, () => {
       try { db.syncAllRecordings({ force: true }); } catch {}
     });
   }
+});
+httpServer.on('error', (err) => {
+  console.error(`[server] Failed to bind ${HOST}:${PORT}: ${err?.message || err}`);
+  process.exit(1);
 });

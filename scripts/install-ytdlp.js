@@ -7,9 +7,9 @@ const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
 const { finished } = require('stream/promises');
+const { dataPath } = require('../lib/data-dir');
 
-const ROOT_DIR = path.resolve(__dirname, '..');
-const BIN_DIR = path.join(ROOT_DIR, 'bin');
+const BIN_DIR = dataPath('bin');
 const FETCH_METADATA_TIMEOUT_MS = 20_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 45_000;
 

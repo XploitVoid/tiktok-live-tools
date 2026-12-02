@@ -46,6 +46,7 @@ function extractChangelogSection(markdown, version) {
 function classifyAsset(filename) {
   const name = String(filename || '');
   if (/windows-x64-setup\.exe$/i.test(name)) return { platform: 'Windows (x64)', format: 'Installer (`.exe`)' };
+  if (/windows-x64-portable\.exe$/i.test(name)) return { platform: 'Windows (x64)', format: 'Portable Single-File (`.exe`)' };
   if (/windows-x64-portable\.zip$/i.test(name)) return { platform: 'Windows (x64)', format: 'Portable (`.zip`)' };
   if (/linux-x64\.tar\.gz$/i.test(name)) return { platform: 'Linux (x64)', format: 'Bundle (`.tar.gz`)' };
   if (/macos-arm64\.tar\.gz$/i.test(name)) return { platform: 'macOS (Apple Silicon arm64)', format: 'Bundle (`.tar.gz`)' };
