@@ -10,24 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.1.0] - 2026-12-02
 
 ### Added
-- **Expanded Multi-Platform Support (22+ Platforms, 7 Live Chat Platforms):**
-  - Added 8 extended native Web API providers: **CHZZK** (with WebSocket live chat), **BiliBili** (with Binary Danmaku WebSocket chat, gifts, and Super Chat), **TwitCasting**, **Rumble**, **17LIVE**, **YouNow**, **MixChannel**, and **RUTUBE**.
-  - Added generic `yt-dlp` / Streamlink adapter with 9+ built-in shortcuts (**X/Twitter**, **Douyin**, **Douyu** with native pure-MD5 room resolver, **Huya**, **Kwai/Kuaishou**, **PandaTV**, **FLEXtv**, **Popkon TV**, **RPLAY**) plus support for any `https://` live or VOD URL.
-- **Stealth Engine v2:** Added 3 stealth levels (`standard`, `strict`, `paranoid`), coherent Chromium/Firefox/Safari browser fingerprint & User-Agent rotation, 30+ identity header stripping, per-platform stealth toggles, and a **Proxy Kill-Switch** that blocks direct requests when a proxy is unavailable.
-- **Unified `yt-dlp` Runtime & Plugin Support:** Added `lib/ytdlp-runtime.js`, local installer (`npm run setup:ytdlp`), in-app `yt-dlp` status/install/update controls, DASH/HEVC/VOD support, `live_chat.json` sidecar conversion, and automatic local plugin discovery in `yt-dlp-plugins/`.
-- **New Studio Views & Custom Storage Picker:** Added dedicated **Supported Platforms Directory** (`/platforms`), **Multi-Account & Stealth v2** (`/accounts`) page, and **Folder Browser Modal** for selecting custom `RECORDINGS_DIR` paths directly from Settings.
-
-### Changed
-- **5-Phase Full-Stack Architecture Refactor:**
-  - Eliminated all backend circular dependencies (3 → 0 cycles) by splitting `lib/utils.js` into domain modules under `lib/utils/`, introducing the Provider Shared SDK (`lib/providers/shared/`) and manifest-driven provider registry (`lib/providers/index.js`), and separating all 7 live chat clients into `lib/providers/chat/`.
-  - Decomposed core backend monoliths (`lib/storage/`, `lib/recorder/`, `lib/highlights/`, `lib/hls-proxy.js`, `routes/transcode.js`) and frontend mega-components (`SettingsPage`, `AccountsPage`, `StreamPlayer`, `ChatPanel`, `SavedRecordings`, `client/src/lib/platforms.ts`) while keeping 100% backward-compatible facades.
-  - Split the test suite into 11 domain-focused files (`test/*.test.js`, 104 tests total) with concurrency-safe execution (`--test-concurrency=1`).
-- Updated repository links and documentation (`README.md`, `docs/REFACTORING.md`) for `XploitVoid/live-stream-recorder` and cleaned up unused UI code and i18n keys (636 keys/language, 100% `th`/`en` parity).
+- **22+ Supported Platforms (7 with Live Chat):**
+  - Added native providers for **CHZZK** (with WebSocket chat), **BiliBili** (with Danmaku chat, gifts & Super Chat), **TwitCasting**, **Rumble**, **17LIVE**, **YouNow**, **MixChannel**, and **RUTUBE**.
+  - Added a `yt-dlp` / Streamlink adapter with built-in shortcuts (**X/Twitter**, **Douyin**, **Douyu**, **Huya**, **Kwai/Kuaishou**, **PandaTV**, **FLEXtv**, **Popkon TV**, **RPLAY**) plus support for any `https://` live or VOD URL.
+- **Stealth Engine v2:** Added 3 stealth levels (`standard`, `strict`, `paranoid`), browser fingerprint & User-Agent rotation, per-platform stealth toggles, and a **Proxy Kill-Switch** that blocks direct requests if no proxy is active.
+- **Built-in `yt-dlp` Runtime & Plugins:** Manage `yt-dlp` directly from Settings (`npm run setup:ytdlp`), with DASH/HEVC/VOD support, `live_chat.json` conversion, and automatic plugin loading from `yt-dlp-plugins/`.
+- **New UI Pages & Folder Picker:** Added a **Supported Platforms** page (`/platforms`), a dedicated **Accounts & Stealth** page (`/accounts`), and a **Folder Browser** modal in Settings to pick a custom recordings folder.
 
 ### Fixed
-- Fixed `.gitignore` (`/recordings/` instead of `recordings/`) so `client/src/components/recordings/*` is properly tracked.
-- Added unified `state === 'closed'` auto-eviction for all 7 chat platforms in `lib/chat.js` to prevent stale chat session leaks.
-- Hardened stealth kill-switch enforcement across room fallback, chat connections, and `yt-dlp`/FFmpeg arguments, plus multiple provider/parser regressions (BiliBili gift math, CHZZK/Rumble/RUTUBE/MixCh/TwitCast, YouTube 2K/4K adaptive URL refresh & pump 403 recovery).
+- Auto-clean closed chat sessions across all 7 chat platforms to prevent stale session leaks.
+- Fixed stealth kill-switch enforcement across room fallback, chat connections, and `yt-dlp`/FFmpeg runs.
+- Fixed provider and parser edge cases (BiliBili gift calculation, YouTube 2K/4K adaptive URL refresh & 403 recovery, CHZZK/Rumble/RUTUBE/MixChannel/TwitCasting).
 
 ## [2.0.0] - 2026-11-27
 
