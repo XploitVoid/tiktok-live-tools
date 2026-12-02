@@ -3,7 +3,7 @@
 ;   ISCC.exe /DMyAppVersion=1.4.2 /DSourceDir=... /DOutputDir=... packaging\windows\installer.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.0"
+  #define MyAppVersion "2.1.1"
 #endif
 
 #ifndef SourceDir

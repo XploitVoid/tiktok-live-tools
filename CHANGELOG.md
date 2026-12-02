@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-03
+
+### Added
+- **Single-File Windows Portable `.exe` (`tiktok-live-recorder-v2.1.1-windows-x64-portable.exe`):** Double-click ready-to-run launcher with embedded SHA-256-verified payload, one-time runtime caching in `%LOCALAPPDATA%\TikTokLiveRecorder\runtime\`, and clean portable user data stored in `TikTokLiveRecorder-Data/` beside the `.exe` (`TLR_DATA_DIR`).
+- **Smart Launcher Port & Single-Instance Handling:** Automatically finds an available fallback port (`3001`–`3020`) when port `3000` is busy, detects an already-running instance across fallback ports, and opens the Web UI automatically.
+
+### Fixed
+- Guarded cold-boot double-launches with a startup lock (`.launcher-starting.lock`) to prevent duplicate server instances or `EADDRINUSE` races.
+- Added Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), AV/Defender retry on cache move/delete, UNC network-share local data fallback, stale `.extract-*` cleanup, bundled FFmpeg/FFprobe priority in portable mode, and quiet `dotenv` loading.
+
 ## [2.1.0] - 2026-12-02
 
 ### Added
