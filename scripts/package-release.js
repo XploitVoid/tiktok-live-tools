@@ -13,6 +13,7 @@ const { finished } = require('stream/promises');
 const zlib = require('zlib');
 
 const { extractChangelogSection, buildReleaseNotes } = require('./extract-release-notes');
+const { installYtDlp, fetchYtDlpReleaseMetadata, getTargetAsset: getYtDlpTargetAsset } = require('./install-ytdlp');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DEFAULT_REPO = 'XploitVoid/live-stream-recorder';
@@ -99,6 +100,7 @@ function isUnixExecutablePath(relPosixPath) {
   const p = String(relPosixPath || '').replace(/\\/g, '/');
   if (p === 'runtime/bin/node') return true;
   if (p === 'start.sh' || p === 'Start TikTok LIVE Recorder.command') return true;
+  if (p === 'app/bin/yt-dlp') return true;
   if (p === 'app/node_modules/ffmpeg-static/ffmpeg') return true;
   if (/^app\/node_modules\/ffprobe-static\/bin\/[^/]+\/[^/]+\/ffprobe$/.test(p)) return true;
   return false;
@@ -394,6 +396,82 @@ function stageAndVerifyMediaBinaries(stagingApp, targetSpec) {
       throw new Error(`Bundled ffprobe failed -version check (status ${fpCheck.status})`);
     }
   }
+}
+
+async function ensureYtDlpBinary(targetSpec, sharedState = {}) {
+  const targetAsset = getYtDlpTargetAsset(targetSpec.platform, targetSpec.arch);
+  const minBytes = 5 * 1024 * 1024;
+  const cacheRoot = process.env.TLR_YTDLP_CACHE_DIR
+    ? path.resolve(process.env.TLR_YTDLP_CACHE_DIR)
+    : path.join(ROOT_DIR, '.cache', 'ytdlp');
+  const cachedBin = path.join(cacheRoot, targetAsset.assetName);
+
+  if (fs.existsSync(cachedBin) && fs.statSync(cachedBin).size > minBytes) {
+    return { binPath: cachedBin, destName: targetAsset.destName };
+  }
+
+  const isHostTarget = targetSpec.platform === process.platform && targetSpec.arch === process.arch;
+  if (isHostTarget) {
+    const localBin = path.join(ROOT_DIR, 'bin', targetAsset.destName);
+    if (fs.existsSync(localBin) && fs.statSync(localBin).size > minBytes) {
+      const check = spawnSync(localBin, ['--version'], { stdio: 'ignore', timeout: 15000 });
+      if (check.status === 0) {
+        return { binPath: localBin, destName: targetAsset.destName };
+      }
+    }
+  }
+
+  if (!sharedState.ytdlpReleaseMeta) {
+    sharedState.ytdlpReleaseMeta = await fetchYtDlpReleaseMetadata('stable');
+  }
+  const meta = sharedState.ytdlpReleaseMeta;
+
+  await installYtDlp({
+    channel: 'stable',
+    force: true,
+    platform: targetSpec.platform,
+    arch: targetSpec.arch,
+    destDir: cacheRoot,
+    destName: targetAsset.assetName,
+    skipVerify: true,
+    release: meta.release,
+    sumsText: meta.sumsText,
+  });
+
+  if (!fs.existsSync(cachedBin) || fs.statSync(cachedBin).size <= minBytes) {
+    throw new Error(`Bundled yt-dlp binary missing or too small in cache: ${cachedBin}`);
+  }
+  return { binPath: cachedBin, destName: targetAsset.destName };
+}
+
+function stageAndVerifyYtDlpBinary(stagingApp, targetSpec, ytdlpInfo) {
+  if (!ytdlpInfo || !ytdlpInfo.binPath || !ytdlpInfo.destName) {
+    throw new Error('Missing yt-dlp staging info');
+  }
+  if (!fs.existsSync(ytdlpInfo.binPath)) {
+    throw new Error(`Source yt-dlp binary missing: ${ytdlpInfo.binPath}`);
+  }
+
+  const binDir = path.join(stagingApp, 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const destBin = path.join(binDir, ytdlpInfo.destName);
+  fs.copyFileSync(ytdlpInfo.binPath, destBin);
+  if (!targetSpec.isWindows && process.platform !== 'win32') {
+    fs.chmodSync(destBin, 0o755);
+  }
+
+  const minBytes = 5 * 1024 * 1024;
+  if (!fs.existsSync(destBin) || fs.statSync(destBin).size <= minBytes) {
+    throw new Error(`Staged yt-dlp binary missing or invalid at ${destBin}`);
+  }
+
+  if (targetSpec.platform === process.platform && targetSpec.arch === process.arch) {
+    const check = spawnSync(destBin, ['--version'], { stdio: 'ignore', timeout: 15000 });
+    if (check.status !== 0) {
+      throw new Error(`Bundled yt-dlp failed -version check (status ${check.status})`);
+    }
+  }
+  return destBin;
 }
 
 function buildPaxRecord(key, value) {
@@ -859,6 +937,7 @@ function parseArgs(argv) {
     noArchive: false,
     noInstaller: false,
     portableZip: false,
+    skipYtDlp: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -885,6 +964,8 @@ function parseArgs(argv) {
       opts.noInstaller = true;
     } else if (arg === '--portable-zip') {
       opts.portableZip = true;
+    } else if (arg === '--no-ytdlp') {
+      opts.skipYtDlp = true;
     } else {
       throw new Error(`Unknown CLI argument: ${arg}`);
     }
@@ -900,7 +981,7 @@ function resolveVersionOption(explicit) {
   return readPackageVersion();
 }
 
-async function stageAndPackageTarget(opts, targetSpec, version) {
+async function stageAndPackageTarget(opts, targetSpec, version, sharedState = {}) {
   const target = targetSpec.name;
   const bundleDirName = `tiktok-live-recorder-v${version}-${target}`;
   const stagingParent = path.join(opts.outDir, 'staging');
@@ -981,6 +1062,10 @@ async function stageAndPackageTarget(opts, targetSpec, version) {
   }
 
   stageAndVerifyMediaBinaries(stagingApp, targetSpec);
+  if (!opts.skipYtDlp) {
+    const ytdlpInfo = await ensureYtDlpBinary(targetSpec, sharedState);
+    stageAndVerifyYtDlpBinary(stagingApp, targetSpec, ytdlpInfo);
+  }
   assertNoSecretsInDir(stagingRoot);
 
   if (targetSpec.isWindows) {
@@ -1101,9 +1186,10 @@ async function runPackaging(opts) {
     throw new Error(`Unsupported target "${requestedTarget}". Valid targets: all, ${Object.keys(TARGETS).join(', ')}`);
   }
 
+  const sharedState = {};
   const results = [];
   for (const spec of targetList) {
-    results.push(await stageAndPackageTarget(opts, spec, version));
+    results.push(await stageAndPackageTarget(opts, spec, version, sharedState));
   }
 
   const artifactsDir = path.join(opts.outDir, 'artifacts');
@@ -1173,4 +1259,6 @@ module.exports = {
   findCscPath,
   compilePortableStub,
   packPortableExe,
+  ensureYtDlpBinary,
+  stageAndVerifyYtDlpBinary,
 };

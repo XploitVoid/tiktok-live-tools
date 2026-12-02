@@ -9,9 +9,9 @@ const { Readable } = require('stream');
 const { finished } = require('stream/promises');
 const { dataPath } = require('../lib/data-dir');
 
-const BIN_DIR = dataPath('bin');
 const FETCH_METADATA_TIMEOUT_MS = 20_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 45_000;
+const MIN_YTDLP_BYTES = 5 * 1024 * 1024;
 
 const RELEASE_CHANNELS = {
   stable: 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest',
@@ -79,24 +79,11 @@ function verifyBinaryVersion(binPath) {
   return execFileSync(binPath, ['--version'], { encoding: 'utf8', timeout: 15_000 }).trim();
 }
 
-async function installYtDlp({ channel = 'stable', force = false } = {}) {
+async function fetchYtDlpReleaseMetadata(channel = 'stable') {
   const normChannel = normalizeChannel(channel);
   const releaseUrl = RELEASE_CHANNELS[normChannel];
-  const target = getTargetAsset();
-  const destPath = path.join(BIN_DIR, target.destName);
 
-  if (!force && fs.existsSync(destPath)) {
-    const version = verifyBinaryVersion(destPath);
-    return {
-      path: destPath,
-      version,
-      channel: normChannel,
-      tag: version,
-      alreadyInstalled: true,
-    };
-  }
-
-  console.log(`[setup:ytdlp] Fetching ${normChannel} yt-dlp release metadata (${target.assetName})...`);
+  console.log(`[setup:ytdlp] Fetching ${normChannel} yt-dlp release metadata...`);
   const releaseRes = await fetch(releaseUrl, {
     headers: {
       'User-Agent': 'live-stream-recorder',
@@ -109,12 +96,7 @@ async function installYtDlp({ channel = 'stable', force = false } = {}) {
   }
   const release = await releaseRes.json();
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const binAsset = assets.find((a) => a && a.name === target.assetName);
   const sumsAsset = assets.find((a) => a && a.name === 'SHA2-256SUMS');
-
-  if (!binAsset || !binAsset.browser_download_url) {
-    throw new Error(`Release asset "${target.assetName}" not found in ${release.tag_name || normChannel}`);
-  }
   if (!sumsAsset || !sumsAsset.browser_download_url) {
     throw new Error(`Release asset "SHA2-256SUMS" not found in ${release.tag_name || normChannel}`);
   }
@@ -126,15 +108,62 @@ async function installYtDlp({ channel = 'stable', force = false } = {}) {
   if (!sumsRes.ok) {
     throw new Error(`HTTP ${sumsRes.status} downloading SHA2-256SUMS`);
   }
-  const expectedSha = parseSha256Sums(await sumsRes.text(), target.assetName);
+  const sumsText = await sumsRes.text();
+  return { channel: normChannel, release, sumsText };
+}
+
+async function installYtDlp({
+  channel = 'stable',
+  force = false,
+  platform = process.platform,
+  arch = process.arch,
+  destDir = null,
+  destName = null,
+  skipVerify = false,
+  release = null,
+  sumsText = null,
+} = {}) {
+  const normChannel = normalizeChannel(channel);
+  const target = getTargetAsset(platform, arch);
+  const resolvedDestDir = destDir ? path.resolve(destDir) : dataPath('bin');
+  const resolvedDestName = destName || target.destName;
+  const destPath = path.join(resolvedDestDir, resolvedDestName);
+  const isHostTarget = platform === process.platform && arch === process.arch;
+
+  if (!force && fs.existsSync(destPath)) {
+    const version = !skipVerify && isHostTarget ? verifyBinaryVersion(destPath) : null;
+    return {
+      path: destPath,
+      version,
+      channel: normChannel,
+      tag: version,
+      alreadyInstalled: true,
+    };
+  }
+
+  let resolvedRelease = release;
+  let resolvedSumsText = sumsText;
+  if (!resolvedRelease || !resolvedSumsText) {
+    const meta = await fetchYtDlpReleaseMetadata(normChannel);
+    resolvedRelease = meta.release;
+    resolvedSumsText = meta.sumsText;
+  }
+
+  const assets = Array.isArray(resolvedRelease.assets) ? resolvedRelease.assets : [];
+  const binAsset = assets.find((a) => a && a.name === target.assetName);
+  if (!binAsset || !binAsset.browser_download_url) {
+    throw new Error(`Release asset "${target.assetName}" not found in ${resolvedRelease.tag_name || normChannel}`);
+  }
+
+  const expectedSha = parseSha256Sums(resolvedSumsText, target.assetName);
   if (!expectedSha) {
     throw new Error(`SHA-256 checksum for "${target.assetName}" not found in SHA2-256SUMS`);
   }
 
-  fs.mkdirSync(BIN_DIR, { recursive: true });
-  const tmpPath = path.join(BIN_DIR, `${target.destName}.tmp-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(resolvedDestDir, { recursive: true });
+  const tmpPath = path.join(resolvedDestDir, `${resolvedDestName}.tmp-${process.pid}-${Date.now()}`);
 
-  console.log(`[setup:ytdlp] Downloading ${normChannel} ${release.tag_name || 'latest'} (${target.assetName})...`);
+  console.log(`[setup:ytdlp] Downloading ${normChannel} ${resolvedRelease.tag_name || 'latest'} (${target.assetName})...`);
   const downloadAbort = new AbortController();
   let idleTimer = null;
   const resetDownloadTimer = (reason = 'Download stalled (timed out waiting for data)') => {
@@ -169,7 +198,7 @@ async function installYtDlp({ channel = 'stable', force = false } = {}) {
       fs.rmSync(destPath, { force: true });
     }
     fs.renameSync(tmpPath, destPath);
-    if (!target.isWindows) {
+    if (!target.isWindows && process.platform !== 'win32') {
       fs.chmodSync(destPath, 0o755);
     }
   } catch (err) {
@@ -178,13 +207,22 @@ async function installYtDlp({ channel = 'stable', force = false } = {}) {
     throw err;
   }
 
-  const version = verifyBinaryVersion(destPath);
-  console.log(`[setup:ytdlp] Installed yt-dlp ${version} (${normChannel}) to ${destPath} (SHA-256 verified)`);
+  let version = null;
+  if (!skipVerify && isHostTarget) {
+    version = verifyBinaryVersion(destPath);
+  } else {
+    const size = fs.existsSync(destPath) ? fs.statSync(destPath).size : 0;
+    if (size <= MIN_YTDLP_BYTES) {
+      throw new Error(`Downloaded yt-dlp binary is unexpectedly small (${size} bytes): ${destPath}`);
+    }
+    version = resolvedRelease?.tag_name || null;
+  }
+  console.log(`[setup:ytdlp] Installed yt-dlp ${version || 'unknown'} (${normChannel}) to ${destPath} (SHA-256 verified)`);
   return {
     path: destPath,
     version,
     channel: normChannel,
-    tag: release.tag_name || version,
+    tag: resolvedRelease.tag_name || version,
     alreadyInstalled: false,
   };
 }
@@ -221,6 +259,7 @@ if (require.main === module) {
 
 module.exports = {
   installYtDlp,
+  fetchYtDlpReleaseMetadata,
   normalizeChannel,
   getTargetAsset,
   parseSha256Sums,

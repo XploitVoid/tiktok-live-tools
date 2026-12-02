@@ -23,6 +23,8 @@ const {
   findCscPath,
   compilePortableStub,
   packPortableExe,
+  TARGETS,
+  stageAndVerifyYtDlpBinary,
 } = require('../scripts/package-release');
 const {
   extractChangelogSection,
@@ -194,6 +196,7 @@ test('package-release.createUnixTarGz preserves 0755 executable bits and writes 
     const bundle = 'bundle-v1.5.0';
     const base = path.join(dir, bundle);
     fs.mkdirSync(path.join(base, 'runtime', 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(base, 'app', 'bin'), { recursive: true });
     fs.mkdirSync(path.join(base, 'app', 'node_modules', 'ffmpeg-static'), { recursive: true });
     fs.mkdirSync(path.join(base, 'app', 'node_modules', 'ffprobe-static', 'bin', 'linux', 'x64'), { recursive: true });
     const longSubDir = path.join(base, 'app', 'a'.repeat(50), 'b'.repeat(50));
@@ -202,6 +205,7 @@ test('package-release.createUnixTarGz preserves 0755 executable bits and writes 
     fs.writeFileSync(path.join(base, 'start.sh'), '#!/usr/bin/env bash\necho ok\n');
     fs.writeFileSync(path.join(base, 'Start TikTok LIVE Recorder.command'), '#!/usr/bin/env bash\necho ok\n');
     fs.writeFileSync(path.join(base, 'runtime', 'bin', 'node'), 'fake-node');
+    fs.writeFileSync(path.join(base, 'app', 'bin', 'yt-dlp'), 'fake-ytdlp');
     fs.writeFileSync(path.join(base, 'app', 'node_modules', 'ffmpeg-static', 'ffmpeg'), 'fake-ff');
     fs.writeFileSync(path.join(base, 'app', 'node_modules', 'ffprobe-static', 'bin', 'linux', 'x64', 'ffprobe'), 'fake-fp');
     fs.writeFileSync(path.join(base, 'app', 'server.js'), '// server');
@@ -222,6 +226,7 @@ test('package-release.createUnixTarGz preserves 0755 executable bits and writes 
       'start.sh',
       'Start TikTok LIVE Recorder.command',
       'runtime/bin/node',
+      'app/bin/yt-dlp',
       'app/node_modules/ffmpeg-static/ffmpeg',
       'app/node_modules/ffprobe-static/bin/linux/x64/ffprobe',
     ]) {
@@ -516,4 +521,87 @@ test('ffmpeg.resolveFfmpeg and resolveFfprobe prefer bundled static binaries whe
   const parsed = JSON.parse(res.stdout.trim());
   assert.equal(path.resolve(parsed.ffmpeg), path.resolve(require('ffmpeg-static')));
   assert.equal(path.resolve(parsed.ffprobe), path.resolve(require('ffprobe-static').path));
+});
+
+test('package-release yt-dlp helpers handle --no-ytdlp, unix exec bits, and staging validation', () => {
+  assert.equal(isUnixExecutablePath('app/bin/yt-dlp'), true);
+  assert.equal(parseArgs([]).skipYtDlp, false);
+  assert.equal(parseArgs(['--no-ytdlp']).skipYtDlp, true);
+
+  withTempDir((dir) => {
+    const stagingApp = path.join(dir, 'app');
+    fs.mkdirSync(stagingApp, { recursive: true });
+    const nonHostSpec = process.platform === 'linux' && process.arch === 'x64'
+      ? TARGETS['windows-x64']
+      : TARGETS['linux-x64'];
+    const destName = nonHostSpec.isWindows ? 'yt-dlp.exe' : 'yt-dlp';
+
+    assert.throws(
+      () => stageAndVerifyYtDlpBinary(stagingApp, nonHostSpec, { binPath: path.join(dir, 'missing-bin'), destName }),
+      /missing/i
+    );
+
+    const tinyBin = path.join(dir, 'tiny-ytdlp');
+    fs.writeFileSync(tinyBin, Buffer.alloc(1024, 1));
+    assert.throws(
+      () => stageAndVerifyYtDlpBinary(stagingApp, nonHostSpec, { binPath: tinyBin, destName }),
+      /invalid/i
+    );
+
+    const validBin = path.join(dir, 'valid-ytdlp');
+    fs.writeFileSync(validBin, Buffer.alloc(6 * 1024 * 1024, 1));
+    const staged = stageAndVerifyYtDlpBinary(stagingApp, nonHostSpec, { binPath: validBin, destName });
+    assert.equal(staged, path.join(stagingApp, 'bin', destName));
+    assert.equal(fs.existsSync(staged), true);
+    assert.equal(fs.statSync(staged).size, 6 * 1024 * 1024);
+  });
+});
+
+test('ytdlp-runtime resolves bundled APP_ROOT/bin when TLR_DATA_DIR/bin is empty and prioritizes TLR_DATA_DIR/bin', () => {
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const appBin = path.join(APP_ROOT, 'bin', binName);
+
+  withTempDir((tmpData) => {
+    const dataBinDir = path.join(tmpData, 'bin');
+    fs.mkdirSync(dataBinDir, { recursive: true });
+    const dataBin = path.join(dataBinDir, binName);
+    fs.writeFileSync(dataBin, 'override-bin');
+
+    const prioScript = [
+      "const rt = require('./lib/ytdlp-runtime');",
+      'console.log(JSON.stringify({ resolved: rt.resolveYtDlp() }));',
+    ].join(' ');
+    const prioEnv = { ...process.env, TLR_DATA_DIR: tmpData };
+    delete prioEnv.YTDLP_PATH;
+    const prioRes = spawnSync(process.execPath, ['-e', prioScript], {
+      cwd: APP_ROOT,
+      env: prioEnv,
+      encoding: 'utf8',
+    });
+    assert.equal(prioRes.status, 0, prioRes.stderr);
+    const prioParsed = JSON.parse(prioRes.stdout.trim());
+    assert.equal(path.resolve(prioParsed.resolved), path.resolve(dataBin));
+  });
+
+  if (fs.existsSync(appBin)) {
+    withTempDir((emptyData) => {
+      const fallbackScript = [
+        "const rt = require('./lib/ytdlp-runtime');",
+        'console.log(JSON.stringify({ resolved: rt.resolveYtDlp(), status: rt.getYtDlpStatus() }));',
+      ].join(' ');
+      const fallbackEnv = { ...process.env, TLR_DATA_DIR: emptyData };
+      delete fallbackEnv.YTDLP_PATH;
+      const fallbackRes = spawnSync(process.execPath, ['-e', fallbackScript], {
+        cwd: APP_ROOT,
+        env: fallbackEnv,
+        encoding: 'utf8',
+      });
+      assert.equal(fallbackRes.status, 0, fallbackRes.stderr);
+      const parsed = JSON.parse(fallbackRes.stdout.trim());
+      assert.equal(path.resolve(parsed.resolved), path.resolve(appBin));
+      assert.equal(parsed.status.installed, true);
+      assert.equal(parsed.status.isProjectLocal, true);
+      assert.ok(parsed.status.version);
+    });
+  }
 });
